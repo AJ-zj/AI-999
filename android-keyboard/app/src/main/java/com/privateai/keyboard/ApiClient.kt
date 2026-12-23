@@ -21,7 +21,7 @@ object ApiClient {
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
@@ -30,16 +30,31 @@ object ApiClient {
         apiKey: String,
         model: String,
         contact: Contact,
-        history: List<ChatLog>,
-        incomingText: String,
+        conversationContext: List<ConversationMessage>,
+        styleSamples: List<ChatLog>,
+        latestIncoming: String,
         intent: String
     ): SuggestResponse = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) {
             throw IOException("请先在「AI 聊天嘴替」App 中配置 API Key")
         }
 
-        val systemPrompt = buildSystemPrompt(contact, history, intent)
-        val userPrompt = "对方刚发来：${incomingText.trim()}\n请给我 3 条可直接发送的回复。"
+        val systemPrompt = buildSystemPrompt(
+            contact = contact,
+            conversationContext = conversationContext,
+            styleSamples = styleSamples,
+            intent = intent
+        )
+
+        val userPrompt = buildString {
+            if (conversationContext.isNotEmpty()) {
+                append("请结合上面的完整对话上下文和长期记忆，重点回应对方最后说的这句：「")
+                append(latestIncoming.trim())
+                append("」。\n给出 3 条角度不同、可以直接发出去的真人回复。")
+            } else {
+                append("对方刚发来：「${latestIncoming.trim()}」\n给出 3 条角度不同、可以直接发出去的真人回复。")
+            }
+        }
 
         val rawContent = try {
             requestChatCompletion(
@@ -66,6 +81,50 @@ object ApiClient {
         }
 
         parseSuggestions(rawContent)
+    }
+
+    suspend fun summarizeMemory(
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        contactName: String,
+        relationship: String,
+        existingMemory: String,
+        transcript: String
+    ): String = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank()) {
+            throw IOException("请先填写 API Key")
+        }
+        if (transcript.isBlank()) {
+            throw IOException("没有可供总结的聊天记录")
+        }
+
+        val systemPrompt = """
+            你是一个私人聊天记忆整理助手。请根据提供的聊天记录和已有记忆，提炼出简短、准确、有助于未来自然回复的「长期记忆」。
+            要求：
+            1. 用简洁中文分点列出（不超过 250 字），只记录客观事实和实用语境：
+               - 近期正在聊的事 / 未完成的约定
+               - 对方的喜好、状态、禁忌或沟通雷点
+               - 两人常用的称呼、共同梗或互动节奏
+            2. 合并更新已有记忆，去掉重复或过时的废话，不要编造原文没有的内容。
+            3. 直接输出整理后的纯文本记忆内容，不要寒暄或解释。
+        """.trimIndent()
+
+        val userPrompt = """
+            【联系人】$contactName（关系：${relationship.ifBlank { "未填写" }}）
+            【已有记忆】${existingMemory.ifBlank { "暂无" }}
+            【新聊天记录】
+            ${transcript.take(6000)}
+        """.trimIndent()
+
+        requestChatCompletion(
+            baseUrl = baseUrl,
+            apiKey = apiKey,
+            model = model,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            useJsonObjectFormat = false
+        ).trim()
     }
 
     suspend fun testConnection(baseUrl: String, apiKey: String, model: String): String =
@@ -106,7 +165,7 @@ object ApiClient {
         val payload = JsonObject().apply {
             addProperty("model", model)
             add("messages", messages)
-            addProperty("temperature", 0.8)
+            addProperty("temperature", 0.85)
             if (useJsonObjectFormat) {
                 add("response_format", JsonObject().apply {
                     addProperty("type", "json_object")
@@ -148,42 +207,63 @@ object ApiClient {
 
     private fun buildSystemPrompt(
         contact: Contact,
-        history: List<ChatLog>,
+        conversationContext: List<ConversationMessage>,
+        styleSamples: List<ChatLog>,
         intent: String
     ): String {
-        val historyBlock = if (history.isEmpty()) {
-            "暂无历史记录，请依据人物关系给出最自然的真人日常口吻。"
+        val relationship = contact.relationship.ifBlank { "普通联系人" }
+        val notes = contact.styleNotes.ifBlank { "无特殊要求" }
+        val memoryBlock = contact.longTermMemory.ifBlank { "暂无长期记忆，结合下方连续对话自然衔接。" }
+        val targetIntent = intent.ifBlank { "默认" }
+
+        val contextBlock = if (conversationContext.isEmpty()) {
+            "暂无多轮上下文。"
         } else {
-            history.mapIndexed { idx, item ->
+            conversationContext.joinToString("\n") { msg ->
+                val speaker = if (msg.role == "me") "我" else contact.name
+                "$speaker：${msg.content}"
+            }
+        }
+
+        val samplesBlock = if (styleSamples.isEmpty()) {
+            "暂无历史偏好样本。"
+        } else {
+            styleSamples.mapIndexed { idx, item ->
                 "${idx + 1}. 对方：「${item.incomingText}」 -> 我回：「${item.chosenReply}」"
             }.joinToString("\n")
         }
 
-        val relationship = contact.relationship.ifBlank { "普通联系人" }
-        val notes = contact.styleNotes.ifBlank { "无特殊要求" }
-        val targetIntent = intent.ifBlank { "默认" }
-
         return """
-            你是一个替用户在微信/聊天软件里写日常回复的真人嘴替，不要让对方看出任何 AI 痕迹。
+            你是一个替用户在微信/QQ 里写日常回复的真人嘴替，核心目标是“真正听懂前因后果 + 完全没有 AI 痕迹”。
 
-            【当前聊天对象档案】
+            【聊天对象档案】
             - 昵称：${contact.name}
-            - 与我的关系：$relationship
+            - 关系：$relationship
             - 沟通注意事项：$notes
 
-            【我最近和该对象真实选用过的历史回复（Few-shot 说话风格样本）】
-            $historyBlock
+            【长期记忆与背景事实】
+            $memoryBlock
+
+            【最近连续对话上下文（按时间从早到晚）】
+            $contextBlock
+
+            【我过去真实选用过的回复样本（模仿我的用词、语气长度和标点习惯）】
+            $samplesBlock
 
             【本次回复意图】
             $targetIntent
 
-            【铁律要求】
-            1. 严禁客服腔（绝对不能出现“好的亲”“没问题的”“非常感谢您的理解”“如果有任何需要请随时告诉我”等话术）。
-            2. 严禁油腻、说教、书面语或翻译腔，必须像真人在手机上随手敲出来的口语。
-            3. 每条回复尽量简短有力，严格控制在 30 个汉字以内（标点可少用甚至不用，符合真实聊天习惯）。
-            4. 充分模仿【历史回复】里用户的用词习惯、语气长度和标点风格。
-            5. 严格只输出一个合法 JSON 对象，格式固定为：
-            {"r1": "第一条回复", "r2": "第二条回复", "r3": "第三条回复"}
+            【3 条回复必须拉开不同角度】
+            - r1：自然接话/推进（最贴合当前语境、像我平时随手敲出来的）
+            - r2：带点轻松情绪/小调侃或共情（不油腻、不尬聊）
+            - r3：简短利落收尾或给台阶/换个轻巧角度（不拖沓、不废话）
+
+            【铁律】
+            1. 严禁只盯着最后一句死板复读，必须回应整段上下文里真正的重点。
+            2. 严禁客服腔、说教、书面语、翻译腔（禁用“好的亲”“没问题的”“感谢理解”“随时告诉我”等）。
+            3. 口语化、像真人在手机上发微信；每条严格控制在 30 个汉字以内，标点少用或不用。
+            4. 严格只输出合法 JSON 对象：
+            {"r1": "...", "r2": "...", "r3": "..."}
             不要输出任何 Markdown 代码块标记或多余解释。
         """.trimIndent()
     }

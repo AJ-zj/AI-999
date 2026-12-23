@@ -7,6 +7,7 @@ data class Contact(
     @SerializedName("name") val name: String,
     @SerializedName("relationship") val relationship: String = "",
     @SerializedName("style_notes") val styleNotes: String = "",
+    @SerializedName("long_term_memory") val longTermMemory: String = "",
     @SerializedName("listen_enabled") val listenEnabled: Boolean = false,
     @SerializedName("match_keyword") val matchKeyword: String = "",
     @SerializedName("created_at") val createdAt: String? = null
@@ -19,6 +20,16 @@ data class Contact(
         }
         return if (listenEnabled) "$base [监听]" else base
     }
+
+    fun matchKeywords(): List<String> {
+        return if (matchKeyword.isNotBlank()) {
+            matchKeyword.split(Regex("[,，|;；]"))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+        } else {
+            listOf(name.trim()).filter { it.isNotEmpty() }
+        }
+    }
 }
 
 data class PendingNotification(
@@ -26,6 +37,21 @@ data class PendingNotification(
     val sender: String,
     val text: String,
     val timestamp: Long
+)
+
+data class ConversationMessage(
+    val id: Int = 0,
+    val contactId: Int = 0,
+    val role: String, // "them" 或 "me"
+    val content: String,
+    val source: String = "",
+    val createdAt: String? = null
+)
+
+data class CapturedScreenChat(
+    val packageName: String,
+    val chatTitle: String,
+    val messages: List<ConversationMessage>
 )
 
 data class ChatLog(

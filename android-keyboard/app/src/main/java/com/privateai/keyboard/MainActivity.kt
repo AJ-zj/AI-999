@@ -28,11 +28,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etModel: EditText
     private lateinit var tvApiStatus: TextView
     private lateinit var tvNotifPermissionStatus: TextView
+    private lateinit var tvAccessibilityStatus: TextView
     private lateinit var tvContactFormTitle: TextView
     private lateinit var btnResetForm: TextView
     private lateinit var etContactName: EditText
     private lateinit var etContactRelationship: EditText
     private lateinit var etContactNotes: EditText
+    private lateinit var etContactMemory: EditText
+    private lateinit var etRawTranscript: EditText
+    private lateinit var btnSummarizeMemory: TextView
     private lateinit var cbListenEnabled: CheckBox
     private lateinit var etMatchKeyword: EditText
     private lateinit var tvContactsStatus: TextView
@@ -52,11 +56,15 @@ class MainActivity : AppCompatActivity() {
         etModel = findViewById(R.id.etModel)
         tvApiStatus = findViewById(R.id.tvApiStatus)
         tvNotifPermissionStatus = findViewById(R.id.tvNotifPermissionStatus)
+        tvAccessibilityStatus = findViewById(R.id.tvAccessibilityStatus)
         tvContactFormTitle = findViewById(R.id.tvContactFormTitle)
         btnResetForm = findViewById(R.id.btnResetForm)
         etContactName = findViewById(R.id.etContactName)
         etContactRelationship = findViewById(R.id.etContactRelationship)
         etContactNotes = findViewById(R.id.etContactNotes)
+        etContactMemory = findViewById(R.id.etContactMemory)
+        etRawTranscript = findViewById(R.id.etRawTranscript)
+        btnSummarizeMemory = findViewById(R.id.btnSummarizeMemory)
         cbListenEnabled = findViewById(R.id.cbListenEnabled)
         etMatchKeyword = findViewById(R.id.etMatchKeyword)
         tvContactsStatus = findViewById(R.id.tvContactsStatus)
@@ -82,6 +90,14 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
 
+        findViewById<TextView>(R.id.btnOpenAccessibilitySettings).setOnClickListener {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+
+        btnSummarizeMemory.setOnClickListener {
+            summarizeContactMemory()
+        }
+
         btnResetForm.setOnClickListener {
             resetForm()
         }
@@ -94,13 +110,13 @@ class MainActivity : AppCompatActivity() {
             loadContacts()
         }
 
-        updateNotifPermissionStatus()
+        updatePermissionStatuses()
         loadContacts()
     }
 
     override fun onResume() {
         super.onResume()
-        updateNotifPermissionStatus()
+        updatePermissionStatuses()
         loadContacts()
     }
 
@@ -110,16 +126,27 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun updateNotifPermissionStatus() {
+    private fun updatePermissionStatuses() {
         val enabledListeners = Settings.Secure.getString(
             contentResolver,
             "enabled_notification_listeners"
         ).orEmpty()
-        val isEnabled = enabledListeners.contains(packageName)
-        tvNotifPermissionStatus.text = if (isEnabled) {
-            "通知监听权限：已开启（仅捕获勾选了监听开关的白名单联系人）"
+        val notifEnabled = enabledListeners.contains(packageName)
+        tvNotifPermissionStatus.text = if (notifEnabled) {
+            "通知监听权限：已开启（仅追加白名单联系人的连续消息）"
         } else {
-            "通知监听权限：未开启（可点上方「通知监听权限」开启，未开启时自动用剪贴板）"
+            "通知监听权限：未开启（可点上方「通知监听权限」开启）"
+        }
+
+        val enabledAccessibility = Settings.Secure.getString(
+            contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ).orEmpty()
+        val a11yEnabled = enabledAccessibility.contains(packageName) || ChatAccessibilityService.instance != null
+        tvAccessibilityStatus.text = if (a11yEnabled) {
+            "无障碍读屏权限：已开启（点生成时自动读取当前微信/QQ 多条对话）"
+        } else {
+            "无障碍读屏权限：未开启（强烈建议开启，才能看懂多轮聊天上下文）"
         }
     }
 
@@ -157,6 +184,79 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun summarizeContactMemory() {
+        val apiKey = prefs.getApiKey()
+        if (apiKey.isBlank()) {
+            Toast.makeText(this, "请先填写并保存 API Key", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val name = etContactName.text.toString().trim().ifEmpty { "对方" }
+        val relationship = etContactRelationship.text.toString().trim()
+        val existingMemory = etContactMemory.text.toString().trim()
+        val pastedTranscript = etRawTranscript.text.toString().trim()
+
+        val transcript = if (pastedTranscript.isNotEmpty()) {
+            pastedTranscript
+        } else {
+            val contactId = editingContactId
+            if (contactId == null) {
+                Toast.makeText(this, "请先粘贴一段聊天记录，或点击下方已有联系人再总结", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val conv = db.getRecentConversation(contactId, limit = 40)
+            val logs = db.getRecentChatLogs(contactId, limit = 20)
+            buildString {
+                if (conv.isNotEmpty()) {
+                    appendLine("【连续对话记录】")
+                    conv.forEach { msg ->
+                        val who = if (msg.role == "me") "我" else name
+                        appendLine("$who：${msg.content}")
+                    }
+                }
+                if (logs.isNotEmpty()) {
+                    appendLine("【我曾选用的回复】")
+                    logs.forEach { log ->
+                        appendLine("$name：${log.incomingText} -> 我：${log.chosenReply}")
+                    }
+                }
+            }.trim()
+        }
+
+        if (transcript.isEmpty()) {
+            Toast.makeText(this, "没有找到可总结的聊天记录", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        btnSummarizeMemory.isEnabled = false
+        btnSummarizeMemory.text = "正在提炼长期记忆..."
+        uiScope.launch {
+            try {
+                val summary = ApiClient.summarizeMemory(
+                    baseUrl = prefs.getBaseUrl(),
+                    apiKey = apiKey,
+                    model = prefs.getModel(),
+                    contactName = name,
+                    relationship = relationship,
+                    existingMemory = existingMemory,
+                    transcript = transcript
+                )
+                etContactMemory.setText(summary)
+                etRawTranscript.text.clear()
+                editingContactId?.let { id ->
+                    db.updateLongTermMemory(id, summary)
+                    loadContacts()
+                }
+                Toast.makeText(this@MainActivity, "长期记忆已更新", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(this@MainActivity, "总结失败：${e.message}", Toast.LENGTH_LONG).show()
+            } finally {
+                btnSummarizeMemory.isEnabled = true
+                btnSummarizeMemory.text = "AI 总结并更新长期记忆"
+            }
+        }
+    }
+
     private fun loadContacts() {
         val contacts = db.listContacts()
         val listeningCount = contacts.count { it.listenEnabled }
@@ -171,13 +271,19 @@ class MainActivity : AppCompatActivity() {
         contacts.forEach { contact ->
             val itemView = inflater.inflate(R.layout.item_contact, layoutContactsList, false)
             val logCount = db.countChatLogs(contact.id)
+            val msgCount = db.countConversationMessages(contact.id)
             val listenTag = if (contact.listenEnabled) " · 监听中" else ""
             itemView.findViewById<TextView>(R.id.tvItemName).text = contact.name
             itemView.findViewById<TextView>(R.id.tvItemRelationship).text =
-                "${contact.relationship.ifBlank { "未设关系" }} · 已学 $logCount 条$listenTag"
+                "${contact.relationship.ifBlank { "未设关系" }} · 对话 $msgCount / 偏好 $logCount$listenTag"
 
             val notesLine = buildString {
-                append(contact.styleNotes.ifBlank { "无特殊沟通备注" })
+                if (contact.longTermMemory.isNotBlank()) {
+                    append("记忆：${contact.longTermMemory.replace('\n', ' ').take(48)}")
+                    if (contact.longTermMemory.length > 48) append("...")
+                } else {
+                    append(contact.styleNotes.ifBlank { "无特殊沟通备注" })
+                }
                 if (contact.listenEnabled && contact.matchKeyword.isNotBlank()) {
                     append("\n匹配备注：${contact.matchKeyword}")
                 }
@@ -191,6 +297,8 @@ class MainActivity : AppCompatActivity() {
                 etContactName.setText(contact.name)
                 etContactRelationship.setText(contact.relationship)
                 etContactNotes.setText(contact.styleNotes)
+                etContactMemory.setText(contact.longTermMemory)
+                etRawTranscript.text.clear()
                 cbListenEnabled.isChecked = contact.listenEnabled
                 etMatchKeyword.setText(contact.matchKeyword)
             }
@@ -202,6 +310,7 @@ class MainActivity : AppCompatActivity() {
         val name = etContactName.text.toString().trim()
         val relationship = etContactRelationship.text.toString().trim()
         val notes = etContactNotes.text.toString().trim()
+        val memory = etContactMemory.text.toString().trim()
         val listenEnabled = cbListenEnabled.isChecked
         val matchKeyword = etMatchKeyword.text.toString().trim()
 
@@ -215,6 +324,7 @@ class MainActivity : AppCompatActivity() {
             name = name,
             relationship = relationship,
             styleNotes = notes,
+            longTermMemory = memory,
             listenEnabled = listenEnabled,
             matchKeyword = matchKeyword,
             contactId = editingContactId
@@ -235,6 +345,8 @@ class MainActivity : AppCompatActivity() {
         etContactName.text.clear()
         etContactRelationship.text.clear()
         etContactNotes.text.clear()
+        etContactMemory.text.clear()
+        etRawTranscript.text.clear()
         cbListenEnabled.isChecked = false
         etMatchKeyword.text.clear()
     }

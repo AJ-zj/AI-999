@@ -3,5 +3,7 @@
     <string name="app_name">AI 聊天嘴替</string>
     <string name="ime_name">AI 辅助键盘</string>
     <string name="notif_listener_name">AI 聊天嘴替（指定联系人通知监听）</string>
+    <string name="accessibility_service_name">AI 聊天嘴替（聊天上下文读取）</string>
+    <string name="accessibility_service_desc">仅在你主动点击「AI 辅助键盘」的生成按钮时，临时读取当前聊天窗口最近几条消息用于理解上下文，不上传无关页面内容。</string>
     <string name="default_backend_url">http://192.168.1.100:8000</string>
 </resources>

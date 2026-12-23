@@ -113,7 +113,7 @@
         </LinearLayout>
     </HorizontalScrollView>
 
-    <!-- 大按钮：自动读新消息/剪贴板并生成 -->
+    <!-- 大按钮：自动读屏/通知/剪贴板并生成 -->
     <TextView
         android:id="@+id/btnReadAndGenerate"
         android:layout_width="match_parent"
@@ -123,7 +123,7 @@
         android:clickable="true"
         android:focusable="true"
         android:gravity="center"
-        android:text="一键生成回复（新消息 / 剪贴板）"
+        android:text="一键生成回复（自动读上下文）"
         android:textColor="@color/kb_accent_text"
         android:textSize="15sp"
         android:textStyle="bold" />
@@ -136,7 +136,7 @@
         android:layout_marginTop="8dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:text="优先读取白名单新消息通知，无新消息时读取剪贴板"
+        android:text="优先读当前聊天屏 → 白名单连续通知 → 剪贴板兜底"
         android:textColor="@color/kb_text_secondary"
         android:textSize="12sp" />
 
@@ -174,7 +174,7 @@
                 android:paddingTop="12dp"
                 android:paddingEnd="14dp"
                 android:paddingBottom="12dp"
-                android:text="回复建议 1 将显示在这里"
+                android:text="自然接话 · 将显示在这里"
                 android:textColor="@color/kb_text_secondary"
                 android:textSize="15sp" />
 
@@ -192,7 +192,7 @@
                 android:paddingTop="12dp"
                 android:paddingEnd="14dp"
                 android:paddingBottom="12dp"
-                android:text="回复建议 2 将显示在这里"
+                android:text="轻松调侃/共情 · 将显示在这里"
                 android:textColor="@color/kb_text_secondary"
                 android:textSize="15sp" />
 
@@ -210,7 +210,7 @@
                 android:paddingTop="12dp"
                 android:paddingEnd="14dp"
                 android:paddingBottom="12dp"
-                android:text="回复建议 3 将显示在这里"
+                android:text="简短利落收尾 · 将显示在这里"
                 android:textColor="@color/kb_text_secondary"
                 android:textSize="15sp" />
         </LinearLayout>
