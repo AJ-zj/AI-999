@@ -20,8 +20,12 @@ class MainActivity : AppCompatActivity() {
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var prefs: PrefsManager
+    private lateinit var db: LocalDbHelper
 
-    private lateinit var etBackendUrl: EditText
+    private lateinit var etBaseUrl: EditText
+    private lateinit var etApiKey: EditText
+    private lateinit var etModel: EditText
+    private lateinit var tvApiStatus: TextView
     private lateinit var tvContactFormTitle: TextView
     private lateinit var btnResetForm: TextView
     private lateinit var etContactName: EditText
@@ -37,8 +41,12 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         prefs = PrefsManager(this)
+        db = LocalDbHelper(this)
 
-        etBackendUrl = findViewById(R.id.etBackendUrl)
+        etBaseUrl = findViewById(R.id.etBaseUrl)
+        etApiKey = findViewById(R.id.etApiKey)
+        etModel = findViewById(R.id.etModel)
+        tvApiStatus = findViewById(R.id.tvApiStatus)
         tvContactFormTitle = findViewById(R.id.tvContactFormTitle)
         btnResetForm = findViewById(R.id.btnResetForm)
         etContactName = findViewById(R.id.etContactName)
@@ -47,14 +55,16 @@ class MainActivity : AppCompatActivity() {
         tvContactsStatus = findViewById(R.id.tvContactsStatus)
         layoutContactsList = findViewById(R.id.layoutContactsList)
 
-        etBackendUrl.setText(prefs.getBackendUrl())
+        etBaseUrl.setText(prefs.getBaseUrl())
+        etApiKey.setText(prefs.getApiKey())
+        etModel.setText(prefs.getModel())
 
-        findViewById<TextView>(R.id.btnSaveUrl).setOnClickListener {
-            val url = etBackendUrl.text.toString().trim()
-            prefs.setBackendUrl(url)
-            etBackendUrl.setText(prefs.getBackendUrl())
-            Toast.makeText(this, "已保存后端地址", Toast.LENGTH_SHORT).show()
-            loadContacts()
+        if (prefs.getApiKey().isNotBlank()) {
+            tvApiStatus.text = "已保存本机配置（模型：${prefs.getModel()}），户外 4G/5G 可直连"
+        }
+
+        findViewById<TextView>(R.id.btnSaveApiConfig).setOnClickListener {
+            saveAndTestApiConfig()
         }
 
         findViewById<TextView>(R.id.btnOpenImeSettings).setOnClickListener {
@@ -76,24 +86,55 @@ class MainActivity : AppCompatActivity() {
         loadContacts()
     }
 
+    override fun onResume() {
+        super.onResume()
+        loadContacts()
+    }
+
     override fun onDestroy() {
         uiScope.cancel()
+        db.close()
         super.onDestroy()
     }
 
-    private fun loadContacts() {
-        val baseUrl = prefs.getBackendUrl()
-        tvContactsStatus.text = "正在同步联系人..."
+    private fun saveAndTestApiConfig() {
+        val baseUrl = etBaseUrl.text.toString().trim()
+        val apiKey = etApiKey.text.toString().trim()
+        val model = etModel.text.toString().trim()
+
+        prefs.setBaseUrl(baseUrl)
+        prefs.setApiKey(apiKey)
+        prefs.setModel(model)
+
+        etBaseUrl.setText(prefs.getBaseUrl())
+        etModel.setText(prefs.getModel())
+
+        if (apiKey.isBlank()) {
+            tvApiStatus.text = "配置已保存，但 API Key 为空，无法生成回复"
+            Toast.makeText(this, "请填写 API Key", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        tvApiStatus.text = "配置已保存，正在测试连通性..."
         uiScope.launch {
             try {
-                val contacts = ApiClient.fetchContacts(baseUrl)
-                renderContactList(contacts)
-                tvContactsStatus.text = "共 ${contacts.size} 位联系人（已连接 $baseUrl）"
+                val reply = ApiClient.testConnection(
+                    baseUrl = prefs.getBaseUrl(),
+                    apiKey = prefs.getApiKey(),
+                    model = prefs.getModel()
+                )
+                tvApiStatus.text = "连接成功（模型返回：$reply）"
+                Toast.makeText(this@MainActivity, "API 连通正常", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
-                layoutContactsList.removeAllViews()
-                tvContactsStatus.text = "连接失败：${e.message ?: "请确认手机与电脑在同一局域网且后端已启动"}"
+                tvApiStatus.text = "连接失败：${e.message ?: "请检查 Base URL / API Key / 模型名"}"
             }
         }
+    }
+
+    private fun loadContacts() {
+        val contacts = db.listContacts()
+        renderContactList(contacts)
+        tvContactsStatus.text = "手机本地库存有 ${contacts.size} 位联系人（离线可用）"
     }
 
     private fun renderContactList(contacts: List<Contact>) {
@@ -102,9 +143,10 @@ class MainActivity : AppCompatActivity() {
 
         contacts.forEach { contact ->
             val itemView = inflater.inflate(R.layout.item_contact, layoutContactsList, false)
+            val logCount = db.countChatLogs(contact.id)
             itemView.findViewById<TextView>(R.id.tvItemName).text = contact.name
             itemView.findViewById<TextView>(R.id.tvItemRelationship).text =
-                contact.relationship.ifBlank { "未设关系" }
+                "${contact.relationship.ifBlank { "未设关系" }} · 已学 $logCount 条"
             itemView.findViewById<TextView>(R.id.tvItemNotes).text =
                 contact.styleNotes.ifBlank { "无特殊沟通备注" }
 
@@ -130,32 +172,20 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val baseUrl = prefs.getBackendUrl()
-        val request = ContactUpsertRequest(
-            id = editingContactId,
+        val isNew = editingContactId == null
+        db.upsertContact(
             name = name,
             relationship = relationship,
-            styleNotes = notes
+            styleNotes = notes,
+            contactId = editingContactId
         )
-
-        uiScope.launch {
-            try {
-                ApiClient.upsertContact(baseUrl, request)
-                Toast.makeText(
-                    this@MainActivity,
-                    if (editingContactId == null) "已新增联系人" else "已更新联系人",
-                    Toast.LENGTH_SHORT
-                ).show()
-                resetForm()
-                loadContacts()
-            } catch (e: Exception) {
-                Toast.makeText(
-                    this@MainActivity,
-                    "保存失败：${e.message}",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-        }
+        Toast.makeText(
+            this,
+            if (isNew) "已新增联系人" else "已更新联系人",
+            Toast.LENGTH_SHORT
+        ).show()
+        resetForm()
+        loadContacts()
     }
 
     private fun resetForm() {

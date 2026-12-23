@@ -6,13 +6,31 @@ class PrefsManager(context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun getBackendUrl(): String {
-        val raw = prefs.getString(KEY_BACKEND_URL, DEFAULT_BACKEND_URL) ?: DEFAULT_BACKEND_URL
+    fun getBaseUrl(): String {
+        val raw = prefs.getString(KEY_BASE_URL, DEFAULT_BASE_URL) ?: DEFAULT_BASE_URL
         return normalizeUrl(raw)
     }
 
-    fun setBackendUrl(url: String) {
-        prefs.edit().putString(KEY_BACKEND_URL, normalizeUrl(url)).apply()
+    fun setBaseUrl(url: String) {
+        prefs.edit().putString(KEY_BASE_URL, normalizeUrl(url)).apply()
+    }
+
+    fun getApiKey(): String {
+        return prefs.getString(KEY_API_KEY, "")?.trim().orEmpty()
+    }
+
+    fun setApiKey(apiKey: String) {
+        prefs.edit().putString(KEY_API_KEY, apiKey.trim()).apply()
+    }
+
+    fun getModel(): String {
+        val raw = prefs.getString(KEY_MODEL, DEFAULT_MODEL)?.trim().orEmpty()
+        return raw.ifEmpty { DEFAULT_MODEL }
+    }
+
+    fun setModel(model: String) {
+        val cleaned = model.trim().ifEmpty { DEFAULT_MODEL }
+        prefs.edit().putString(KEY_MODEL, cleaned).apply()
     }
 
     fun getSelectedContactId(): Int {
@@ -25,18 +43,22 @@ class PrefsManager(context: Context) {
 
     private fun normalizeUrl(url: String): String {
         val trimmed = url.trim().trimEnd('/')
-        if (trimmed.isEmpty()) return DEFAULT_BACKEND_URL
+        if (trimmed.isEmpty()) return DEFAULT_BASE_URL
         return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
             trimmed
         } else {
-            "http://$trimmed"
+            "https://$trimmed"
         }
     }
 
     companion object {
         private const val PREFS_NAME = "ai_keyboard_prefs"
-        private const val KEY_BACKEND_URL = "backend_url"
+        private const val KEY_BASE_URL = "llm_base_url"
+        private const val KEY_API_KEY = "llm_api_key"
+        private const val KEY_MODEL = "llm_model"
         private const val KEY_SELECTED_CONTACT_ID = "selected_contact_id"
-        const val DEFAULT_BACKEND_URL = "http://192.168.1.100:8000"
+
+        const val DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
+        const val DEFAULT_MODEL = "deepseek-chat"
     }
 }

@@ -5,6 +5,9 @@ backend/chat_memory.db-journal
 backend/chat_memory.db-wal
 backend/chat_memory.db-shm
 
+# 本地下载的编译产物
+dist/
+
 # Python
 __pycache__/
 *.py[cod]

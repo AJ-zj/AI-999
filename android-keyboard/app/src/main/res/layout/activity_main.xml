@@ -23,11 +23,11 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="纯本地私有化后端 · 零云端数据留存"
+            android:text="纯手机本地记忆库 · 4G/5G 户外直连大模型"
             android:textColor="@color/kb_text_secondary"
             android:textSize="13sp" />
 
-        <!-- 后端地址配置卡片 -->
+        <!-- 大模型直连配置卡片 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -39,19 +39,49 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="私有后端地址"
+                android:text="大模型 API 配置（兼容 DeepSeek / 硅基流动 / OpenRouter）"
                 android:textColor="@color/kb_text_primary"
-                android:textSize="15sp"
+                android:textSize="14sp"
                 android:textStyle="bold" />
 
             <EditText
-                android:id="@+id/etBackendUrl"
+                android:id="@+id/etBaseUrl"
                 android:layout_width="match_parent"
-                android:layout_height="46dp"
+                android:layout_height="44dp"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_card"
+                android:hint="Base URL（如 https://api.deepseek.com/v1）"
+                android:inputType="textUri"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:singleLine="true"
+                android:textColor="@color/kb_text_primary"
+                android:textColorHint="@color/kb_text_secondary"
+                android:textSize="14sp" />
+
+            <EditText
+                android:id="@+id/etApiKey"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
                 android:layout_marginTop="8dp"
                 android:background="@drawable/bg_card"
-                android:hint="http://192.168.1.100:8000"
-                android:inputType="textUri"
+                android:hint="API Key（sk-...）"
+                android:inputType="textPassword"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:singleLine="true"
+                android:textColor="@color/kb_text_primary"
+                android:textColorHint="@color/kb_text_secondary"
+                android:textSize="14sp" />
+
+            <EditText
+                android:id="@+id/etModel"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_card"
+                android:hint="模型名称（如 deepseek-chat）"
+                android:inputType="text"
                 android:paddingStart="12dp"
                 android:paddingEnd="12dp"
                 android:singleLine="true"
@@ -66,7 +96,7 @@
                 android:orientation="horizontal">
 
                 <TextView
-                    android:id="@+id/btnSaveUrl"
+                    android:id="@+id/btnSaveApiConfig"
                     android:layout_width="0dp"
                     android:layout_height="42dp"
                     android:layout_weight="1"
@@ -74,7 +104,7 @@
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center"
-                    android:text="保存并同步联系人"
+                    android:text="保存并测试连接"
                     android:textColor="@color/kb_accent_text"
                     android:textSize="14sp"
                     android:textStyle="bold" />
@@ -94,6 +124,15 @@
                     android:textSize="14sp"
                     android:textStyle="bold" />
             </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvApiStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="填写 API Key 后点击「保存并测试连接」"
+                android:textColor="@color/kb_text_secondary"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <!-- 新增 / 编辑联系人卡片 -->
@@ -188,7 +227,7 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:text="同步保存到后端"
+                android:text="保存到手机本地库"
                 android:textColor="@color/kb_accent_text"
                 android:textSize="14sp"
                 android:textStyle="bold" />
@@ -228,7 +267,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:text="正在加载联系人..."
+            android:text="已加载本地联系人"
             android:textColor="@color/kb_text_secondary"
             android:textSize="13sp" />
 

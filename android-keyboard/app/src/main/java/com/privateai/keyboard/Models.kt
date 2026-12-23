@@ -18,27 +18,16 @@ data class Contact(
     }
 }
 
-data class ContactUpsertRequest(
-    @SerializedName("id") val id: Int? = null,
-    @SerializedName("name") val name: String,
-    @SerializedName("relationship") val relationship: String,
-    @SerializedName("style_notes") val styleNotes: String
-)
-
-data class SuggestRequest(
-    @SerializedName("contact_id") val contactId: Int,
-    @SerializedName("incoming_text") val incomingText: String,
-    @SerializedName("intent") val intent: String = "默认"
+data class ChatLog(
+    val id: Int,
+    val contactId: Int,
+    val incomingText: String,
+    val chosenReply: String,
+    val createdAt: String? = null
 )
 
 data class SuggestResponse(
     @SerializedName("r1") val r1: String,
     @SerializedName("r2") val r2: String,
     @SerializedName("r3") val r3: String
-)
-
-data class FeedbackRequest(
-    @SerializedName("contact_id") val contactId: Int,
-    @SerializedName("incoming_text") val incomingText: String,
-    @SerializedName("chosen_reply") val chosenReply: String
 )

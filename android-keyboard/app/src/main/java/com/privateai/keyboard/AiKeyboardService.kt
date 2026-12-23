@@ -24,6 +24,7 @@ class AiKeyboardService : InputMethodService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var prefs: PrefsManager
+    private lateinit var db: LocalDbHelper
 
     private var spinnerContacts: Spinner? = null
     private var tvStatus: TextView? = null
@@ -32,9 +33,7 @@ class AiKeyboardService : InputMethodService() {
     private var replyCards: List<TextView> = emptyList()
     private var intentChips: List<Pair<TextView, String>> = emptyList()
 
-    private var contacts: List<Contact> = listOf(
-        Contact(id = 1, name = "默认通用", relationship = "普通联系人")
-    )
+    private var contacts: List<Contact> = emptyList()
     private var selectedContactId: Int = 1
     private var selectedIntent: String = "默认"
     private var lastIncomingText: String = ""
@@ -44,6 +43,7 @@ class AiKeyboardService : InputMethodService() {
     override fun onCreate() {
         super.onCreate()
         prefs = PrefsManager(this)
+        db = LocalDbHelper(this)
         selectedContactId = prefs.getSelectedContactId()
     }
 
@@ -87,17 +87,18 @@ class AiKeyboardService : InputMethodService() {
             readClipboardAndSuggest()
         }
 
-        loadContactsFromBackend()
+        loadContactsFromLocalDb()
         return root
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        loadContactsFromBackend()
+        loadContactsFromLocalDb()
     }
 
     override fun onDestroy() {
         serviceScope.cancel()
+        db.close()
         super.onDestroy()
     }
 
@@ -125,7 +126,6 @@ class AiKeyboardService : InputMethodService() {
     }
 
     private fun setupContactsSpinner() {
-        bindContactsToSpinner()
         spinnerContacts?.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(
                 parent: AdapterView<*>?,
@@ -143,7 +143,8 @@ class AiKeyboardService : InputMethodService() {
         }
     }
 
-    private fun bindContactsToSpinner() {
+    private fun loadContactsFromLocalDb() {
+        contacts = db.listContacts()
         val spinner = spinnerContacts ?: return
         val labels = contacts.map { it.displayLabel() }
         val adapter = ArrayAdapter(this, R.layout.item_spinner_contact, labels)
@@ -157,21 +158,6 @@ class AiKeyboardService : InputMethodService() {
         }
     }
 
-    private fun loadContactsFromBackend() {
-        val baseUrl = prefs.getBackendUrl()
-        serviceScope.launch {
-            try {
-                val remoteContacts = ApiClient.fetchContacts(baseUrl)
-                if (remoteContacts.isNotEmpty()) {
-                    contacts = remoteContacts
-                    bindContactsToSpinner()
-                }
-            } catch (_: Exception) {
-                // 网络暂不可达时保留当前列表，生成时再提示具体错误
-            }
-        }
-    }
-
     private fun setupReplyCards() {
         replyCards.forEach { card ->
             card.setOnClickListener {
@@ -180,32 +166,30 @@ class AiKeyboardService : InputMethodService() {
                 if (replyText.isEmpty()) return@setOnClickListener
 
                 currentInputConnection?.commitText(replyText, 1)
-                tvStatus?.text = "已上屏，正在记录偏好..."
 
                 val incomingSnapshot = lastIncomingText
                 val contactIdSnapshot = selectedContactId
-                val baseUrl = prefs.getBackendUrl()
-
-                serviceScope.launch {
+                if (incomingSnapshot.isNotBlank()) {
                     try {
-                        ApiClient.sendFeedback(
-                            baseUrl = baseUrl,
-                            payload = FeedbackRequest(
-                                contactId = contactIdSnapshot,
-                                incomingText = incomingSnapshot,
-                                chosenReply = replyText
-                            )
-                        )
-                        tvStatus?.text = "已上屏并记录到本地记忆库"
+                        db.addChatLog(contactIdSnapshot, incomingSnapshot, replyText)
+                        tvStatus?.text = "已上屏并记入手机本地记忆库"
                     } catch (_: Exception) {
-                        tvStatus?.text = "已上屏（偏好同步失败，请检查后端）"
+                        tvStatus?.text = "已上屏"
                     }
+                } else {
+                    tvStatus?.text = "已上屏"
                 }
             }
         }
     }
 
     private fun readClipboardAndSuggest() {
+        val apiKey = prefs.getApiKey()
+        if (apiKey.isBlank()) {
+            tvStatus?.text = "请先打开「AI 聊天嘴替」App 填写 API Key"
+            return
+        }
+
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val clipData = clipboard?.primaryClip
         val rawText = if (clipData != null && clipData.itemCount > 0) {
@@ -219,31 +203,37 @@ class AiKeyboardService : InputMethodService() {
             return
         }
 
+        val contact = db.getContact(selectedContactId)
+            ?: contacts.firstOrNull()
+            ?: Contact(id = 1, name = "默认通用", relationship = "普通联系人")
+        val history = db.getRecentChatLogs(contact.id, limit = 10)
+
         lastIncomingText = rawText
         val preview = if (rawText.length > 24) "${rawText.take(24)}..." else rawText
         tvStatus?.text = "正在为「$preview」生成（$selectedIntent）..."
         setLoading(true)
 
         suggestJob?.cancel()
-        val baseUrl = prefs.getBackendUrl()
-        val contactId = selectedContactId
+        val baseUrl = prefs.getBaseUrl()
+        val model = prefs.getModel()
         val intent = selectedIntent
 
         suggestJob = serviceScope.launch {
             try {
                 val response = ApiClient.suggestReplies(
                     baseUrl = baseUrl,
-                    payload = SuggestRequest(
-                        contactId = contactId,
-                        incomingText = rawText,
-                        intent = intent
-                    )
+                    apiKey = apiKey,
+                    model = model,
+                    contact = contact,
+                    history = history,
+                    incomingText = rawText,
+                    intent = intent
                 )
                 renderSuggestions(listOf(response.r1, response.r2, response.r3))
                 tvStatus?.text = "点击任意卡片直接上屏"
             } catch (e: Exception) {
                 hasValidReplies = false
-                tvStatus?.text = "生成失败：${e.message ?: "请检查后端地址与网络"}"
+                tvStatus?.text = "生成失败：${e.message ?: "请检查网络与 API 配置"}"
             } finally {
                 setLoading(false)
             }

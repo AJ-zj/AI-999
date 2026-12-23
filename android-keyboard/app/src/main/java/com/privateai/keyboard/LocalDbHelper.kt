@@ -1,0 +1,174 @@
+package com.privateai.keyboard
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+
+class LocalDbHelper(context: Context) :
+    SQLiteOpenHelper(context.applicationContext, DB_NAME, null, DB_VERSION) {
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.setForeignKeyConstraintsEnabled(true)
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS contacts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                relationship TEXT NOT NULL DEFAULT '',
+                style_notes TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS chat_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                contact_id INTEGER NOT NULL,
+                incoming_text TEXT NOT NULL,
+                chosen_reply TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (contact_id) REFERENCES contacts(id) ON DELETE CASCADE
+            )
+            """.trimIndent()
+        )
+
+        insertDefaultContact(db, "默认通用", "普通联系人", "自然随和、简洁口语化，不卑不亢")
+        insertDefaultContact(db, "朋友", "朋友", "熟人语气、轻松幽默，可以适当用口语词或简短吐槽")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // 后续如需扩展表结构在此做增量迁移
+    }
+
+    private fun insertDefaultContact(
+        db: SQLiteDatabase,
+        name: String,
+        relationship: String,
+        styleNotes: String
+    ) {
+        val values = ContentValues().apply {
+            put("name", name)
+            put("relationship", relationship)
+            put("style_notes", styleNotes)
+        }
+        db.insert("contacts", null, values)
+    }
+
+    fun listContacts(): List<Contact> {
+        val result = mutableListOf<Contact>()
+        readableDatabase.rawQuery(
+            "SELECT id, name, relationship, style_notes, created_at FROM contacts ORDER BY id ASC",
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(
+                    Contact(
+                        id = cursor.getInt(0),
+                        name = cursor.getString(1),
+                        relationship = cursor.getString(2) ?: "",
+                        styleNotes = cursor.getString(3) ?: "",
+                        createdAt = cursor.getString(4)
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    fun getContact(contactId: Int): Contact? {
+        readableDatabase.rawQuery(
+            "SELECT id, name, relationship, style_notes, created_at FROM contacts WHERE id = ?",
+            arrayOf(contactId.toString())
+        ).use { cursor ->
+            if (cursor.moveToFirst()) {
+                return Contact(
+                    id = cursor.getInt(0),
+                    name = cursor.getString(1),
+                    relationship = cursor.getString(2) ?: "",
+                    styleNotes = cursor.getString(3) ?: "",
+                    createdAt = cursor.getString(4)
+                )
+            }
+        }
+        return null
+    }
+
+    fun upsertContact(
+        name: String,
+        relationship: String,
+        styleNotes: String,
+        contactId: Int? = null
+    ): Contact {
+        val values = ContentValues().apply {
+            put("name", name.trim())
+            put("relationship", relationship.trim())
+            put("style_notes", styleNotes.trim())
+        }
+        val db = writableDatabase
+        if (contactId != null && getContact(contactId) != null) {
+            db.update("contacts", values, "id = ?", arrayOf(contactId.toString()))
+            return getContact(contactId)!!
+        }
+        val newId = db.insert("contacts", null, values).toInt()
+        return getContact(newId)!!
+    }
+
+    fun getRecentChatLogs(contactId: Int, limit: Int = 10): List<ChatLog> {
+        val result = mutableListOf<ChatLog>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, contact_id, incoming_text, chosen_reply, created_at
+            FROM chat_logs
+            WHERE contact_id = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(contactId.toString(), limit.toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(
+                    ChatLog(
+                        id = cursor.getInt(0),
+                        contactId = cursor.getInt(1),
+                        incomingText = cursor.getString(2),
+                        chosenReply = cursor.getString(3),
+                        createdAt = cursor.getString(4)
+                    )
+                )
+            }
+        }
+        return result.reversed()
+    }
+
+    fun addChatLog(contactId: Int, incomingText: String, chosenReply: String) {
+        val values = ContentValues().apply {
+            put("contact_id", contactId)
+            put("incoming_text", incomingText.trim())
+            put("chosen_reply", chosenReply.trim())
+        }
+        writableDatabase.insert("chat_logs", null, values)
+    }
+
+    fun countChatLogs(contactId: Int): Int {
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM chat_logs WHERE contact_id = ?",
+            arrayOf(contactId.toString())
+        ).use { cursor ->
+            if (cursor.moveToFirst()) {
+                return cursor.getInt(0)
+            }
+        }
+        return 0
+    }
+
+    companion object {
+        private const val DB_NAME = "chat_memory.db"
+        private const val DB_VERSION = 1
+    }
+}
