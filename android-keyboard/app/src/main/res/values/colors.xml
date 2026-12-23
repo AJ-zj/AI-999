@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="kb_background">#F2F4F7</color>
+    <color name="kb_surface">#FFFFFF</color>
+    <color name="kb_surface_border">#E2E8F0</color>
+    <color name="kb_text_primary">#111827</color>
+    <color name="kb_text_secondary">#6B7280</color>
+    <color name="kb_accent">#2563EB</color>
+    <color name="kb_accent_text">#FFFFFF</color>
+    <color name="kb_chip_bg">#E5E7EB</color>
+    <color name="kb_chip_text">#374151</color>
+</resources>

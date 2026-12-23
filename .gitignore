@@ -1,0 +1,22 @@
+# 私有密钥与本地聊天记忆库（严禁提交到仓库）
+backend/.env
+backend/chat_memory.db
+backend/chat_memory.db-journal
+backend/chat_memory.db-wal
+backend/chat_memory.db-shm
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Android / Gradle / IDE
+android-keyboard/.gradle/
+android-keyboard/build/
+android-keyboard/app/build/
+android-keyboard/local.properties
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
