@@ -223,7 +223,15 @@ class AiKeyboardService : InputMethodService() {
         }
 
         // 优先级 1：无障碍服务抓取当前微信/QQ 聊天屏最近多条对话
-        val screenChat = ChatAccessibilityService.instance?.captureCurrentChat(maxMessages = 30)
+        val a11yService = ChatAccessibilityService.instance
+        val screenChat = a11yService?.captureCurrentChat(maxMessages = 30)
+        val a11yDiag = if (a11yService == null) {
+            "无障碍未运行"
+        } else if (screenChat == null || screenChat.messages.isEmpty()) {
+            ChatAccessibilityService.lastCaptureDebug.ifBlank { "未抓到屏幕气泡" }
+        } else {
+            ""
+        }
         val contextMessages: List<ConversationMessage>
         val latestIncoming: String
         val sourceLabel: String
@@ -304,9 +312,9 @@ class AiKeyboardService : InputMethodService() {
                         latestIncoming = clipText
                         lastSourceWasNotification = false
                         sourceLabel = if (storedConversation.isNotEmpty()) {
-                            "剪贴板+${storedConversation.size}条"
+                            "剪贴板+${storedConversation.size}条(${a11yDiag})"
                         } else {
-                            "剪贴板"
+                            "剪贴板($a11yDiag)"
                         }
                     }
                 } else if (storedConversation.isNotEmpty()) {

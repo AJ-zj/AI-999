@@ -155,11 +155,12 @@ class MainActivity : AppCompatActivity() {
             contentResolver,
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
         ).orEmpty()
-        val a11yEnabled = enabledAccessibility.contains(packageName) || ChatAccessibilityService.instance != null
-        tvAccessibilityStatus.text = if (a11yEnabled) {
-            "无障碍读屏权限：已开启（进聊天页自动读对话并悬浮给建议）"
-        } else {
-            "无障碍读屏权限：未开启（开启后进聊天页就能自动悬浮给回复）"
+        val a11ySettingOn = enabledAccessibility.contains(packageName)
+        val a11yRunning = ChatAccessibilityService.instance != null
+        tvAccessibilityStatus.text = when {
+            a11yRunning -> "无障碍读屏权限：运行中（进聊天页自动读对话并浮窗给建议）"
+            a11ySettingOn -> "无障碍读屏权限：系统已勾选但服务未启动（请关闭后重开一次开关，或取消省电限制）"
+            else -> "无障碍读屏权限：未开启（开启后进聊天页就能自动浮窗给回复）"
         }
     }
 

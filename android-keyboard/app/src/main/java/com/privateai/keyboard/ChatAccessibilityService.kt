@@ -88,8 +88,10 @@ class ChatAccessibilityService : AccessibilityService() {
     }
 
     private fun scheduleAutoCapture() {
-        debounceRunnable?.let { mainHandler.removeCallbacks(it) }
+        // 采用节流模式：已排队的任务不再反复取消重置，避免微信高频刷新事件导致永远不触发
+        if (debounceRunnable != null) return
         val runnable = Runnable {
+            debounceRunnable = null
             runAutoCaptureAndSuggest()
         }
         debounceRunnable = runnable
@@ -378,19 +380,31 @@ class ChatAccessibilityService : AccessibilityService() {
 
     private fun findChatAppRoot(): AccessibilityNodeInfo? {
         val activeWindows = windows ?: emptyList()
+        var bestRoot: AccessibilityNodeInfo? = null
+        var bestArea = -1L
         for (window in activeWindows) {
             val root = window.root ?: continue
             val pkg = root.packageName?.toString().orEmpty()
-            if (pkg in ALLOWED_PACKAGES) {
-                return root
+            if (pkg !in ALLOWED_PACKAGES) continue
+            val rect = Rect()
+            window.getBoundsInScreen(rect)
+            val area = rect.width().toLong() * rect.height().toLong()
+            if (area > bestArea) {
+                bestArea = area
+                bestRoot = root
             }
         }
+        if (bestRoot != null) return bestRoot
         val fallback = rootInActiveWindow ?: return null
         return if (fallback.packageName?.toString().orEmpty() in ALLOWED_PACKAGES) fallback else null
     }
 
     fun captureCurrentChat(maxMessages: Int = 30): CapturedScreenChat? {
-        val targetRoot = findChatAppRoot() ?: return null
+        val targetRoot = findChatAppRoot()
+        if (targetRoot == null) {
+            lastCaptureDebug = "未检测到微信/QQ窗口"
+            return null
+        }
         val targetPkg = targetRoot.packageName?.toString().orEmpty()
 
         val metrics = resources.displayMetrics
@@ -399,7 +413,10 @@ class ChatAccessibilityService : AccessibilityService() {
 
         val candidates = mutableListOf<ScreenTextItem>()
         collectTextNodes(targetRoot, candidates)
-        if (candidates.isEmpty()) return null
+        if (candidates.isEmpty()) {
+            lastCaptureDebug = "窗口无可读节点"
+            return null
+        }
 
         val titleCandidate = candidates
             .filter { item ->
@@ -446,7 +463,11 @@ class ChatAccessibilityService : AccessibilityService() {
             )
         }
 
-        if (messages.isEmpty()) return null
+        if (messages.isEmpty()) {
+            lastCaptureDebug = "过滤后0条(原始${candidates.size})"
+            return null
+        }
+        lastCaptureDebug = ""
         return CapturedScreenChat(
             packageName = targetPkg,
             chatTitle = titleCandidate,
@@ -472,9 +493,12 @@ class ChatAccessibilityService : AccessibilityService() {
 
         val rawText = node.text?.toString()?.trim().orEmpty()
         val rawDesc = node.contentDescription?.toString()?.trim().orEmpty()
+        val isIconOrButton = clsName.contains("ImageView", ignoreCase = true) ||
+            clsName.contains("ImageButton", ignoreCase = true) ||
+            clsName.contains("Button", ignoreCase = true)
         val chosen = when {
             rawText.isNotEmpty() -> rawText
-            rawDesc.length in 2..160 && clsName.contains("TextView", true) -> rawDesc
+            rawDesc.length in 2..200 && !isIconOrButton -> rawDesc
             else -> ""
         }
 
@@ -517,7 +541,11 @@ class ChatAccessibilityService : AccessibilityService() {
         var instance: ChatAccessibilityService? = null
             private set
 
-        private const val AUTO_CAPTURE_DEBOUNCE_MS = 1400L
+        @Volatile
+        var lastCaptureDebug: String = ""
+            private set
+
+        private const val AUTO_CAPTURE_DEBOUNCE_MS = 1200L
 
         fun persistScreenMessages(
             db: LocalDbHelper,
