@@ -51,7 +51,8 @@ data class ConversationMessage(
 data class CapturedScreenChat(
     val packageName: String,
     val chatTitle: String,
-    val messages: List<ConversationMessage>
+    val messages: List<ConversationMessage>,
+    val fromOcr: Boolean = false
 )
 
 data class ChatLog(

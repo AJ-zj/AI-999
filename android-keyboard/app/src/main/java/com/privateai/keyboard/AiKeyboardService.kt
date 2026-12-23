@@ -222,140 +222,162 @@ class AiKeyboardService : InputMethodService() {
             return
         }
 
-        // 优先级 1：无障碍服务抓取当前微信/QQ 聊天屏最近多条对话
-        val a11yService = ChatAccessibilityService.instance
-        val screenChat = a11yService?.captureCurrentChat(maxMessages = 30)
-        val a11yDiag = if (a11yService == null) {
-            "无障碍未运行"
-        } else if (screenChat == null || screenChat.messages.isEmpty()) {
-            ChatAccessibilityService.lastCaptureDebug.ifBlank { "未抓到屏幕气泡" }
-        } else {
-            ""
-        }
-        val contextMessages: List<ConversationMessage>
-        val latestIncoming: String
-        val sourceLabel: String
-
-        if (screenChat != null && screenChat.messages.isNotEmpty()) {
-            autoSelectContactByTitle(screenChat.chatTitle)
-            ChatAccessibilityService.persistScreenMessages(db, selectedContactId, screenChat.messages)
-            contextMessages = screenChat.messages
-            latestIncoming = screenChat.messages.lastOrNull { it.role == "them" }?.content
-                ?: screenChat.messages.last().content
-            lastSourceWasNotification = false
-            sourceLabel = "屏幕 ${contextMessages.size} 条"
-        } else {
-            // 优先级 2：白名单通知队列（本地 SQLite 最近 30 条连续消息）
-            val pending = prefs.getPendingNotification()
-            if (pending != null) {
-                val matchIndex = contacts.indexOfFirst { it.id == pending.contactId }
-                if (matchIndex >= 0) {
-                    selectedContactId = pending.contactId
-                    prefs.setSelectedContactId(selectedContactId)
-                    spinnerContacts?.setSelection(matchIndex, false)
-                }
-            }
-
-            val storedConversation = db.getRecentConversation(selectedContactId, limit = 30)
-            if (pending != null && pending.text.isNotBlank()) {
-                contextMessages = storedConversation
-                latestIncoming = pending.text.trim()
-                lastSourceWasNotification = true
-                sourceLabel = "通知 ${contextMessages.size.coerceAtLeast(1)} 条"
-            } else {
-                // 优先级 3：剪贴板兜底（优先识别微信多选复制多轮记录，否则带上本地连续对话和长期记忆）
-                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                val clipData = clipboard?.primaryClip
-                val clipText = if (clipData != null && clipData.itemCount > 0) {
-                    clipData.getItemAt(0).coerceToText(this)?.toString()?.trim().orEmpty()
-                } else {
-                    ""
-                }
-
-                if (clipText.isNotEmpty()) {
-                    val myWeChatName = prefs.getMyWeChatName()
-                    val selectedContact = contacts.firstOrNull { it.id == selectedContactId }
-                    val selectedKeywords = selectedContact?.matchKeywords().orEmpty()
-                    val allKeywords = contacts.flatMap { it.matchKeywords() }.distinct()
-                    val initialParsed = WeChatTranscriptParser.parse(
-                        rawText = clipText,
-                        myWeChatName = myWeChatName,
-                        contactKeywords = selectedKeywords.ifEmpty { allKeywords }
-                    )
-
-                    if (initialParsed != null) {
-                        val previousContactId = selectedContactId
-                        if (initialParsed.otherSpeaker.isNotBlank()) {
-                            autoSelectContactByTitle(initialParsed.otherSpeaker)
-                        }
-                        val parsed = if (selectedContactId != previousContactId) {
-                            val matchedKeywords = contacts
-                                .firstOrNull { it.id == selectedContactId }
-                                ?.matchKeywords()
-                                .orEmpty()
-                            WeChatTranscriptParser.parse(
-                                rawText = clipText,
-                                myWeChatName = myWeChatName,
-                                contactKeywords = matchedKeywords
-                            ) ?: initialParsed
-                        } else {
-                            initialParsed
-                        }
-
-                        contextMessages = parsed.messages.takeLast(30)
-                        latestIncoming = contextMessages.lastOrNull { it.role == "them" }?.content
-                            ?: contextMessages.last().content
-                        lastSourceWasNotification = false
-                        sourceLabel = "微信多轮 ${contextMessages.size} 条"
-                    } else {
-                        contextMessages = storedConversation
-                        latestIncoming = clipText
-                        lastSourceWasNotification = false
-                        sourceLabel = if (storedConversation.isNotEmpty()) {
-                            "剪贴板+${storedConversation.size}条(${a11yDiag})"
-                        } else {
-                            "剪贴板($a11yDiag)"
-                        }
-                    }
-                } else if (storedConversation.isNotEmpty()) {
-                    contextMessages = storedConversation
-                    latestIncoming = storedConversation.lastOrNull { it.role == "them" }?.content
-                        ?: storedConversation.last().content
-                    lastSourceWasNotification = false
-                    sourceLabel = "记忆 ${storedConversation.size} 条"
-                } else {
-                    if (force) {
-                        tvStatus?.text = "未抓到屏幕对话/新通知，剪贴板也为空"
-                    }
-                    return
-                }
-            }
-        }
-
-        val lastCtxMsg = contextMessages.lastOrNull()
-        val currentHash = "${selectedContactId}|${selectedIntent}|${latestIncoming}|${contextMessages.size}|${lastCtxMsg?.role}:${lastCtxMsg?.content}".hashCode().toString()
-        if (!force && currentHash == lastGeneratedHash && hasValidReplies) {
-            return
-        }
-        lastGeneratedHash = currentHash
-
-        val contact = db.getContact(selectedContactId)
-            ?: contacts.firstOrNull()
-            ?: Contact(id = 1, name = "默认通用", relationship = "普通联系人")
-        val styleSamples = db.getRecentChatLogs(contact.id, limit = 10)
-
-        lastIncomingText = latestIncoming
-        val preview = if (latestIncoming.length > 18) "${latestIncoming.take(18)}..." else latestIncoming
-        tvStatus?.text = "[$sourceLabel] 读到：$preview"
-        setLoading(true)
-
         suggestJob?.cancel()
-        val baseUrl = prefs.getBaseUrl()
-        val model = prefs.getModel()
-        val persona = prefs.getMyPersona()
-        val intent = selectedIntent
-
         suggestJob = serviceScope.launch {
+            if (force) {
+                tvStatus?.text = "正在识别当前聊天屏幕..."
+                setLoading(true)
+            }
+
+            // 优先级 1：无障碍服务抓取当前微信/QQ 聊天屏（节点树失败时自动静默截屏 + 本地离线 OCR）
+            val a11yService = ChatAccessibilityService.instance
+            val screenChat = a11yService?.captureCurrentChatSmart(
+                maxMessages = 30,
+                allowOcrFallback = true,
+                fromManualButton = force
+            )
+            val a11yDiag = if (a11yService == null) {
+                "无障碍未运行"
+            } else if (screenChat == null || screenChat.messages.isEmpty()) {
+                ChatAccessibilityService.lastCaptureDebug.ifBlank { "未抓到屏幕气泡" }
+            } else {
+                ""
+            }
+
+            val contextMessages: List<ConversationMessage>
+            val latestIncoming: String
+            val sourceLabel: String
+
+            if (screenChat != null && screenChat.messages.isNotEmpty()) {
+                autoSelectContactByTitle(screenChat.chatTitle)
+                ChatAccessibilityService.persistScreenMessages(db, selectedContactId, screenChat.messages)
+                contextMessages = screenChat.messages
+                latestIncoming = screenChat.messages.lastOrNull { it.role == "them" }?.content
+                    ?: screenChat.messages.last().content
+                lastSourceWasNotification = false
+                sourceLabel = if (screenChat.fromOcr) {
+                    "OCR 屏幕 ${contextMessages.size} 条"
+                } else {
+                    "屏幕 ${contextMessages.size} 条"
+                }
+            } else {
+                // 优先级 2：白名单通知队列（本地 SQLite 最近 30 条连续消息）
+                val pending = prefs.getPendingNotification()
+                if (pending != null) {
+                    val matchIndex = contacts.indexOfFirst { it.id == pending.contactId }
+                    if (matchIndex >= 0) {
+                        selectedContactId = pending.contactId
+                        prefs.setSelectedContactId(selectedContactId)
+                        spinnerContacts?.setSelection(matchIndex, false)
+                    }
+                }
+
+                val storedConversation = db.getRecentConversation(selectedContactId, limit = 30)
+                if (pending != null && pending.text.isNotBlank()) {
+                    contextMessages = storedConversation
+                    latestIncoming = pending.text.trim()
+                    lastSourceWasNotification = true
+                    sourceLabel = "通知 ${contextMessages.size.coerceAtLeast(1)} 条"
+                } else {
+                    // 优先级 3：剪贴板兜底（优先识别微信多选复制多轮记录，自动跳过疑似 API Key）
+                    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    val clipData = clipboard?.primaryClip
+                    val rawClip = if (clipData != null && clipData.itemCount > 0) {
+                        clipData.getItemAt(0).coerceToText(this@AiKeyboardService)?.toString()?.trim().orEmpty()
+                    } else {
+                        ""
+                    }
+                    val looksLikeApiKey = rawClip.startsWith("sk-") && !rawClip.contains(" ") && rawClip.length >= 20
+                    val clipText = if (looksLikeApiKey) "" else rawClip
+
+                    if (clipText.isNotEmpty()) {
+                        val myWeChatName = prefs.getMyWeChatName()
+                        val selectedContact = contacts.firstOrNull { it.id == selectedContactId }
+                        val selectedKeywords = selectedContact?.matchKeywords().orEmpty()
+                        val allKeywords = contacts.flatMap { it.matchKeywords() }.distinct()
+                        val initialParsed = WeChatTranscriptParser.parse(
+                            rawText = clipText,
+                            myWeChatName = myWeChatName,
+                            contactKeywords = selectedKeywords.ifEmpty { allKeywords }
+                        )
+
+                        if (initialParsed != null) {
+                            val previousContactId = selectedContactId
+                            if (initialParsed.otherSpeaker.isNotBlank()) {
+                                autoSelectContactByTitle(initialParsed.otherSpeaker)
+                            }
+                            val parsed = if (selectedContactId != previousContactId) {
+                                val matchedKeywords = contacts
+                                    .firstOrNull { it.id == selectedContactId }
+                                    ?.matchKeywords()
+                                    .orEmpty()
+                                WeChatTranscriptParser.parse(
+                                    rawText = clipText,
+                                    myWeChatName = myWeChatName,
+                                    contactKeywords = matchedKeywords
+                                ) ?: initialParsed
+                            } else {
+                                initialParsed
+                            }
+
+                            contextMessages = parsed.messages.takeLast(30)
+                            latestIncoming = contextMessages.lastOrNull { it.role == "them" }?.content
+                                ?: contextMessages.last().content
+                            lastSourceWasNotification = false
+                            sourceLabel = "微信多轮 ${contextMessages.size} 条"
+                        } else {
+                            contextMessages = storedConversation
+                            latestIncoming = clipText
+                            lastSourceWasNotification = false
+                            sourceLabel = if (storedConversation.isNotEmpty()) {
+                                "剪贴板+${storedConversation.size}条($a11yDiag)"
+                            } else {
+                                "剪贴板($a11yDiag)"
+                            }
+                        }
+                    } else if (storedConversation.isNotEmpty()) {
+                        contextMessages = storedConversation
+                        latestIncoming = storedConversation.lastOrNull { it.role == "them" }?.content
+                            ?: storedConversation.last().content
+                        lastSourceWasNotification = false
+                        sourceLabel = "记忆 ${storedConversation.size} 条"
+                    } else {
+                        setLoading(false)
+                        if (force) {
+                            tvStatus?.text = if (looksLikeApiKey) {
+                                "未读到聊天($a11yDiag)，已自动跳过剪贴板 API 密钥"
+                            } else {
+                                "未读到聊天($a11yDiag)，剪贴板也为空"
+                            }
+                        }
+                        return@launch
+                    }
+                }
+            }
+
+            val lastCtxMsg = contextMessages.lastOrNull()
+            val currentHash = "${selectedContactId}|${selectedIntent}|${latestIncoming}|${contextMessages.size}|${lastCtxMsg?.role}:${lastCtxMsg?.content}".hashCode().toString()
+            if (!force && currentHash == lastGeneratedHash && hasValidReplies) {
+                setLoading(false)
+                return@launch
+            }
+            lastGeneratedHash = currentHash
+
+            val contact = db.getContact(selectedContactId)
+                ?: contacts.firstOrNull()
+                ?: Contact(id = 1, name = "默认通用", relationship = "普通联系人")
+            val styleSamples = db.getRecentChatLogs(contact.id, limit = 10)
+
+            lastIncomingText = latestIncoming
+            val preview = if (latestIncoming.length > 18) "${latestIncoming.take(18)}..." else latestIncoming
+            tvStatus?.text = "[$sourceLabel] 读到：$preview"
+            setLoading(true)
+
+            val baseUrl = prefs.getBaseUrl()
+            val model = prefs.getModel()
+            val persona = prefs.getMyPersona()
+            val intent = selectedIntent
+
             try {
                 val response = ApiClient.suggestReplies(
                     baseUrl = baseUrl,

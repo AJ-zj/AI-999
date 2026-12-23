@@ -5,8 +5,9 @@ backend/chat_memory.db-journal
 backend/chat_memory.db-wal
 backend/chat_memory.db-shm
 
-# 本地下载的编译产物
+# 本地下载的编译产物与调试工具（含抓屏 XML，严禁提交）
 dist/
+tools/
 
 # Python
 __pycache__/

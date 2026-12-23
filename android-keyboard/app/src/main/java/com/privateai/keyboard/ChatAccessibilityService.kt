@@ -4,20 +4,24 @@ import android.accessibilityservice.AccessibilityService
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
 import android.util.TypedValue
+import android.view.Display
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -26,7 +30,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 
 class ChatAccessibilityService : AccessibilityService() {
 
@@ -46,6 +54,7 @@ class ChatAccessibilityService : AccessibilityService() {
     private var lastOverlayContact: Contact? = null
     private var lastOverlayIncoming: String = ""
     private var lastOverlayReplies: SuggestResponse? = null
+    private var lastScreenshotAtMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -102,54 +111,58 @@ class ChatAccessibilityService : AccessibilityService() {
         val prefs = PrefsManager(this)
         if (!prefs.isAutoOverlayEnabled() || prefs.getApiKey().isBlank()) return
 
-        val screenChat = captureCurrentChat(maxMessages = 30) ?: return
-        if (screenChat.messages.isEmpty()) return
-
-        val lastMsg = screenChat.messages.last()
-
-        val hashSource = buildString {
-            append(screenChat.chatTitle)
-            append("|")
-            append(screenChat.messages.size)
-            append("|")
-            screenChat.messages.takeLast(4).forEach {
-                append(it.role).append(":").append(it.content).append(";")
-            }
-        }
-        val currentHash = hashSource.hashCode().toString()
-        if (currentHash == lastAutoChatHash && lastOverlayReplies != null) {
-            return
-        }
-        lastAutoChatHash = currentHash
-
-        val db = LocalDbHelper(this)
-        val matchedContact: Contact
-        val styleSamples: List<ChatLog>
-        try {
-            val allContacts = db.listContacts()
-            matchedContact = findContactByTitle(screenChat.chatTitle, allContacts)
-                ?: allContacts.firstOrNull { it.id == prefs.getSelectedContactId() }
-                ?: allContacts.firstOrNull()
-                ?: Contact(id = 1, name = screenChat.chatTitle.ifBlank { "默认通用" })
-            persistScreenMessages(db, matchedContact.id, screenChat.messages)
-            styleSamples = db.getRecentChatLogs(matchedContact.id, limit = 10)
-        } finally {
-            db.close()
-        }
-
-        lastOverlayContact = matchedContact
-        lastOverlayIncoming = screenChat.messages.lastOrNull { it.role == "them" }?.content
-            ?: lastMsg.content
-        overlayCollapsed = false
-
-        showOverlayLoading(
-            title = screenChat.chatTitle.ifBlank { matchedContact.name },
-            lastMsg = lastMsg,
-            msgCount = screenChat.messages.size
-        )
-
         autoGenJob?.cancel()
         autoGenJob = serviceScope.launch {
+            val screenChat = captureCurrentChatSmart(
+                maxMessages = 30,
+                allowOcrFallback = true,
+                fromManualButton = false
+            ) ?: return@launch
+            if (screenChat.messages.isEmpty()) return@launch
+
+            val lastMsg = screenChat.messages.last()
+
+            val hashSource = buildString {
+                append(screenChat.chatTitle)
+                append("|")
+                append(screenChat.messages.size)
+                append("|")
+                screenChat.messages.takeLast(4).forEach {
+                    append(it.role).append(":").append(it.content).append(";")
+                }
+            }
+            val currentHash = hashSource.hashCode().toString()
+            if (currentHash == lastAutoChatHash && lastOverlayReplies != null) {
+                return@launch
+            }
+            lastAutoChatHash = currentHash
+
+            val db = LocalDbHelper(this@ChatAccessibilityService)
+            val matchedContact: Contact
+            val styleSamples: List<ChatLog>
+            try {
+                val allContacts = db.listContacts()
+                matchedContact = findContactByTitle(screenChat.chatTitle, allContacts)
+                    ?: allContacts.firstOrNull { it.id == prefs.getSelectedContactId() }
+                    ?: allContacts.firstOrNull()
+                    ?: Contact(id = 1, name = screenChat.chatTitle.ifBlank { "默认通用" })
+                persistScreenMessages(db, matchedContact.id, screenChat.messages)
+                styleSamples = db.getRecentChatLogs(matchedContact.id, limit = 10)
+            } finally {
+                db.close()
+            }
+
+            lastOverlayContact = matchedContact
+            lastOverlayIncoming = screenChat.messages.lastOrNull { it.role == "them" }?.content
+                ?: lastMsg.content
+            overlayCollapsed = false
+
+            showOverlayLoading(
+                title = screenChat.chatTitle.ifBlank { matchedContact.name },
+                lastMsg = lastMsg,
+                msgCount = screenChat.messages.size
+            )
+
             try {
                 val response = ApiClient.suggestReplies(
                     baseUrl = prefs.getBaseUrl(),
@@ -378,10 +391,11 @@ class ChatAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun findChatAppRoot(): AccessibilityNodeInfo? {
+    private fun findChatAppRoots(): List<AccessibilityNodeInfo> {
         val activeWindows = windows ?: emptyList()
-        var bestRoot: AccessibilityNodeInfo? = null
-        var bestArea = -1L
+        val matched = mutableListOf<Pair<AccessibilityNodeInfo, Long>>()
+        val seenWindowIds = mutableSetOf<Int>()
+
         for (window in activeWindows) {
             val root = window.root ?: continue
             val pkg = root.packageName?.toString().orEmpty()
@@ -389,32 +403,205 @@ class ChatAccessibilityService : AccessibilityService() {
             val rect = Rect()
             window.getBoundsInScreen(rect)
             val area = rect.width().toLong() * rect.height().toLong()
-            if (area > bestArea) {
-                bestArea = area
-                bestRoot = root
+            if (seenWindowIds.add(root.windowId)) {
+                matched.add(root to area)
             }
         }
-        if (bestRoot != null) return bestRoot
-        val fallback = rootInActiveWindow ?: return null
-        return if (fallback.packageName?.toString().orEmpty() in ALLOWED_PACKAGES) fallback else null
+
+        val fallback = rootInActiveWindow
+        if (fallback != null && fallback.packageName?.toString().orEmpty() in ALLOWED_PACKAGES) {
+            if (seenWindowIds.add(fallback.windowId)) {
+                matched.add(fallback to 0L)
+            }
+        }
+
+        return matched.sortedByDescending { it.second }.map { it.first }
     }
 
-    fun captureCurrentChat(maxMessages: Int = 30): CapturedScreenChat? {
-        val targetRoot = findChatAppRoot()
-        if (targetRoot == null) {
+    private fun findChatAppRoot(): AccessibilityNodeInfo? {
+        return findChatAppRoots().firstOrNull()
+    }
+
+    suspend fun captureCurrentChatSmart(
+        maxMessages: Int = 30,
+        allowOcrFallback: Boolean = true,
+        fromManualButton: Boolean = false
+    ): CapturedScreenChat? {
+        val roots = findChatAppRoots()
+        if (roots.isEmpty()) {
             lastCaptureDebug = "未检测到微信/QQ窗口"
             return null
         }
-        val targetPkg = targetRoot.packageName?.toString().orEmpty()
+
+        val nodeResult = captureCurrentChat(maxMessages)
+        if (nodeResult != null && nodeResult.messages.isNotEmpty()) {
+            return nodeResult
+        }
+
+        if (!allowOcrFallback) return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            lastCaptureDebug = "系统低于Android11不支持OCR截屏"
+            return null
+        }
+
+        val targetPkg = roots.first().packageName?.toString().orEmpty()
+        return captureChatViaScreenshotOcr(targetPkg, maxMessages, fromManualButton)
+    }
+
+    private suspend fun captureChatViaScreenshotOcr(
+        targetPkg: String,
+        maxMessages: Int,
+        fromManualButton: Boolean
+    ): CapturedScreenChat? {
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastScreenshotAtMs
+        if (elapsed < 1150L) {
+            if (fromManualButton) {
+                delay(1150L - elapsed)
+            } else {
+                return null
+            }
+        }
+        lastScreenshotAtMs = System.currentTimeMillis()
+
+        val bitmap = takeScreenshotCompat() ?: return null
+        return try {
+            val chatBottomY = computeChatBottomY(bitmap.height)
+            val excludeRect = getOverlayRectIfVisible()
+            val parsed = ScreenOcrParser.parseChatBitmap(
+                bitmap = bitmap,
+                chatBottomY = chatBottomY,
+                excludeRect = excludeRect,
+                maxMessages = maxMessages
+            )
+            if (parsed.messages.isEmpty()) {
+                lastCaptureDebug = "OCR 0条(原始块${parsed.rawBlockCount})"
+                null
+            } else {
+                lastCaptureDebug = ""
+                CapturedScreenChat(
+                    packageName = targetPkg,
+                    chatTitle = parsed.chatTitle,
+                    messages = parsed.messages,
+                    fromOcr = true
+                )
+            }
+        } catch (e: Exception) {
+            lastCaptureDebug = "OCR异常:${e.message?.take(24) ?: "未知"}"
+            null
+        } finally {
+            if (!bitmap.isRecycled) {
+                bitmap.recycle()
+            }
+        }
+    }
+
+    private fun computeChatBottomY(screenHeight: Int): Int {
+        val activeWindows = windows ?: emptyList()
+        var imeTop = -1
+        for (window in activeWindows) {
+            if (window.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                val rect = Rect()
+                window.getBoundsInScreen(rect)
+                if (rect.height() > 100 && rect.top > screenHeight * 0.25f) {
+                    if (imeTop < 0 || rect.top < imeTop) {
+                        imeTop = rect.top
+                    }
+                }
+            }
+        }
+        return if (imeTop > 0) {
+            // 扣掉微信底部输入框条的高度（约 54dp）
+            (imeTop - dp(54)).coerceAtLeast((screenHeight * 0.25f).toInt())
+        } else {
+            (screenHeight * 0.88f).toInt()
+        }
+    }
+
+    private fun getOverlayRectIfVisible(): Rect? {
+        val ov = overlayView ?: return null
+        if (ov.visibility != View.VISIBLE || ov.width <= 0 || ov.height <= 0) return null
+        val loc = IntArray(2)
+        ov.getLocationOnScreen(loc)
+        return Rect(loc[0], loc[1], loc[0] + ov.width, loc[1] + ov.height)
+    }
+
+    private suspend fun takeScreenshotCompat(): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            lastCaptureDebug = "系统版本不支持静默截屏"
+            return null
+        }
+        val result = withTimeoutOrNull(3500L) {
+            suspendCancellableCoroutine<Bitmap?> { cont ->
+                try {
+                    takeScreenshot(
+                        Display.DEFAULT_DISPLAY,
+                        mainExecutor,
+                        object : TakeScreenshotCallback {
+                            override fun onSuccess(screenshot: ScreenshotResult) {
+                                val hb = screenshot.hardwareBuffer
+                                val cs = screenshot.colorSpace
+                                val swBitmap = try {
+                                    val wrapped = Bitmap.wrapHardwareBuffer(hb, cs)
+                                    val copy = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                                    wrapped?.recycle()
+                                    copy
+                                } catch (e: Exception) {
+                                    lastCaptureDebug = "截屏转图失败"
+                                    null
+                                } finally {
+                                    hb.close()
+                                }
+                                if (cont.isActive) cont.resume(swBitmap)
+                            }
+
+                            override fun onFailure(errorCode: Int) {
+                                lastCaptureDebug = "截屏失败(code=$errorCode)"
+                                if (cont.isActive) cont.resume(null)
+                            }
+                        }
+                    )
+                } catch (e: Exception) {
+                    lastCaptureDebug = "截屏调用异常"
+                    if (cont.isActive) cont.resume(null)
+                }
+            }
+        }
+        if (result == null && lastCaptureDebug.isBlank()) {
+            lastCaptureDebug = "截屏超时"
+        }
+        return result
+    }
+
+    fun captureCurrentChat(maxMessages: Int = 30): CapturedScreenChat? {
+        val roots = findChatAppRoots()
+        if (roots.isEmpty()) {
+            lastCaptureDebug = "未检测到微信/QQ窗口"
+            return null
+        }
 
         val metrics = resources.displayMetrics
         val screenWidth = metrics.widthPixels.coerceAtLeast(1)
         val screenHeight = metrics.heightPixels.coerceAtLeast(1)
 
-        val candidates = mutableListOf<ScreenTextItem>()
-        collectTextNodes(targetRoot, candidates)
+        var visitedNodes = 0
+        var totalRootChildren = 0
+        var bestCandidates = emptyList<ScreenTextItem>()
+        var targetPkg = roots.first().packageName?.toString().orEmpty()
+
+        for (root in roots) {
+            totalRootChildren += root.childCount
+            val currentList = mutableListOf<ScreenTextItem>()
+            visitedNodes += collectTextNodes(root, currentList, depth = 0)
+            if (currentList.size > bestCandidates.size) {
+                bestCandidates = currentList
+                targetPkg = root.packageName?.toString().orEmpty()
+            }
+        }
+
+        val candidates = bestCandidates
         if (candidates.isEmpty()) {
-            lastCaptureDebug = "窗口无可读节点"
+            lastCaptureDebug = "无可读节点(窗${roots.size}/子${totalRootChildren}/节点${visitedNodes})"
             return null
         }
 
@@ -433,8 +620,8 @@ class ChatAccessibilityService : AccessibilityService() {
 
         val messageNodes = candidates
             .filter { item ->
-                val topOk = item.bounds.top > screenHeight * 0.12f
-                val bottomOk = item.bounds.bottom < screenHeight * 0.88f
+                val topOk = item.bounds.top > screenHeight * 0.10f
+                val bottomOk = item.bounds.bottom < screenHeight * 0.90f
                 topOk && bottomOk && !isNoiseText(item.text)
             }
             .sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }))
@@ -484,12 +671,17 @@ class ChatAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun collectTextNodes(node: AccessibilityNodeInfo?, out: MutableList<ScreenTextItem>) {
-        node ?: return
-        if (!node.isVisibleToUser) return
+    private fun collectTextNodes(
+        node: AccessibilityNodeInfo?,
+        out: MutableList<ScreenTextItem>,
+        depth: Int
+    ): Int {
+        node ?: return 0
+        if (depth > 40) return 0
 
+        var visited = 1
         val clsName = node.className?.toString().orEmpty()
-        if (clsName.contains("EditText", ignoreCase = true)) return
+        if (clsName.contains("EditText", ignoreCase = true)) return visited
 
         val rawText = node.text?.toString()?.trim().orEmpty()
         val rawDesc = node.contentDescription?.toString()?.trim().orEmpty()
@@ -511,8 +703,9 @@ class ChatAccessibilityService : AccessibilityService() {
         }
 
         for (i in 0 until node.childCount) {
-            collectTextNodes(node.getChild(i), out)
+            visited += collectTextNodes(node.getChild(i), out, depth + 1)
         }
+        return visited
     }
 
     private fun isNoiseText(text: String): Boolean {
