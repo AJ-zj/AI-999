@@ -11,8 +11,8 @@ android {
         applicationId = "com.privateai.keyboard"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "6.3"
+        versionCode = 5
+        versionName = "6.4"
     }
 
     signingConfigs {

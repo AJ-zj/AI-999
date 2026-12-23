@@ -22,13 +22,16 @@ data class Contact(
     }
 
     fun matchKeywords(): List<String> {
-        return if (matchKeyword.isNotBlank()) {
+        val fromField = if (matchKeyword.isNotBlank()) {
             matchKeyword.split(Regex("[,，|;；]"))
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
         } else {
-            listOf(name.trim()).filter { it.isNotEmpty() }
+            emptyList()
         }
+        return (listOf(name.trim()) + fromField)
+            .filter { it.isNotEmpty() }
+            .distinct()
     }
 }
 
