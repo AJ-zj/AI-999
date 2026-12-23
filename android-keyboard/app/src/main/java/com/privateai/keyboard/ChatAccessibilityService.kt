@@ -1,53 +1,396 @@
 package com.privateai.keyboard
 
 import android.accessibilityservice.AccessibilityService
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Color
+import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 class ChatAccessibilityService : AccessibilityService() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var debounceRunnable: Runnable? = null
+    private var autoGenJob: Job? = null
+
+    private var windowManager: WindowManager? = null
+    private var overlayView: LinearLayout? = null
+    private var tvOverlayHeader: TextView? = null
+    private var tvOverlayContext: TextView? = null
+    private var replyCardViews: List<TextView> = emptyList()
+    private var overlayCollapsed = false
+
+    private var lastAutoChatHash: String = ""
+    private var lastOverlayContact: Contact? = null
+    private var lastOverlayIncoming: String = ""
+    private var lastOverlayReplies: SuggestResponse? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // 不在后台持续抓屏，仅在用户主动点击「AI 辅助键盘」生成按钮时按需读取一次当前聊天窗
+        event ?: return
+        val pkg = event.packageName?.toString().orEmpty()
+        if (pkg !in ALLOWED_PACKAGES) return
+
+        val eventType = event.eventType
+        if (eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        ) {
+            return
+        }
+
+        val prefs = PrefsManager(this)
+        if (!prefs.isAutoOverlayEnabled() || prefs.getApiKey().isBlank()) {
+            removeOverlay()
+            return
+        }
+
+        scheduleAutoCapture()
     }
 
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        debounceRunnable?.let { mainHandler.removeCallbacks(it) }
+        autoGenJob?.cancel()
+        removeOverlay()
+        serviceScope.cancel()
         if (instance === this) {
             instance = null
         }
         super.onDestroy()
     }
 
-    fun captureCurrentChat(maxMessages: Int = 16): CapturedScreenChat? {
-        val activeWindows = windows ?: emptyList()
-        var targetRoot: AccessibilityNodeInfo? = null
-        var targetPkg = ""
+    private fun scheduleAutoCapture() {
+        debounceRunnable?.let { mainHandler.removeCallbacks(it) }
+        val runnable = Runnable {
+            runAutoCaptureAndSuggest()
+        }
+        debounceRunnable = runnable
+        mainHandler.postDelayed(runnable, AUTO_CAPTURE_DEBOUNCE_MS)
+    }
 
-        // 输入法弹出时，activeWindow 可能是软键盘本身，优先从 windows 列表中寻找最上层的聊天 App 窗口
+    private fun runAutoCaptureAndSuggest() {
+        val prefs = PrefsManager(this)
+        if (!prefs.isAutoOverlayEnabled() || prefs.getApiKey().isBlank()) return
+
+        val screenChat = captureCurrentChat(maxMessages = 16) ?: return
+        if (screenChat.messages.isEmpty()) return
+
+        // 仅当存在明确聊天标题且非列表页，且最后一条消息来自对方时自动触发
+        val lastMsg = screenChat.messages.last()
+        if (lastMsg.role != "them") {
+            return
+        }
+
+        val hashSource = buildString {
+            append(screenChat.chatTitle)
+            append("|")
+            screenChat.messages.takeLast(4).forEach {
+                append(it.role).append(":").append(it.content).append(";")
+            }
+        }
+        val currentHash = hashSource.hashCode().toString()
+        if (currentHash == lastAutoChatHash && lastOverlayReplies != null) {
+            return
+        }
+        lastAutoChatHash = currentHash
+
+        val db = LocalDbHelper(this)
+        val matchedContact: Contact
+        val styleSamples: List<ChatLog>
+        try {
+            val allContacts = db.listContacts()
+            matchedContact = findContactByTitle(screenChat.chatTitle, allContacts)
+                ?: allContacts.firstOrNull { it.id == prefs.getSelectedContactId() }
+                ?: allContacts.firstOrNull()
+                ?: Contact(id = 1, name = screenChat.chatTitle.ifBlank { "默认通用" })
+            styleSamples = db.getRecentChatLogs(matchedContact.id, limit = 10)
+        } finally {
+            db.close()
+        }
+
+        lastOverlayContact = matchedContact
+        lastOverlayIncoming = lastMsg.content
+        overlayCollapsed = false
+
+        showOverlayLoading(
+            title = screenChat.chatTitle.ifBlank { matchedContact.name },
+            latestIncoming = lastMsg.content,
+            msgCount = screenChat.messages.size
+        )
+
+        autoGenJob?.cancel()
+        autoGenJob = serviceScope.launch {
+            try {
+                val response = ApiClient.suggestReplies(
+                    baseUrl = prefs.getBaseUrl(),
+                    apiKey = prefs.getApiKey(),
+                    model = prefs.getModel(),
+                    myPersona = prefs.getMyPersona(),
+                    contact = matchedContact,
+                    conversationContext = screenChat.messages,
+                    styleSamples = styleSamples,
+                    latestIncoming = lastMsg.content,
+                    intent = "默认"
+                )
+                lastOverlayReplies = response
+                showOverlayReplies(response)
+            } catch (e: Exception) {
+                tvOverlayHeader?.text = "AI 生成失败（点此重试）"
+                tvOverlayContext?.text = e.message?.take(48) ?: "请检查网络或 API Key"
+            }
+        }
+    }
+
+    private fun ensureOverlayCreated() {
+        if (overlayView != null) return
+        val wm = windowManager ?: return
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#EE1E2228"))
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.parseColor("#3B82F6"))
+            }
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val headerText = TextView(this).apply {
+            text = "AI 嘴替 · 正在读上下文..."
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            paint.isFakeBoldText = true
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                lastAutoChatHash = ""
+                runAutoCaptureAndSuggest()
+            }
+        }
+
+        val btnToggle = TextView(this).apply {
+            text = "收起"
+            setTextColor(Color.parseColor("#93C5FD"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            setOnClickListener {
+                overlayCollapsed = !overlayCollapsed
+                text = if (overlayCollapsed) "展开" else "收起"
+                val vis = if (overlayCollapsed) View.GONE else View.VISIBLE
+                tvOverlayContext?.visibility = vis
+                replyCardViews.forEach { it.visibility = vis }
+            }
+        }
+
+        val btnClose = TextView(this).apply {
+            text = "✕"
+            setTextColor(Color.parseColor("#9CA3AF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(dp(6), dp(2), dp(4), dp(2))
+            setOnClickListener { removeOverlay() }
+        }
+
+        headerRow.addView(headerText)
+        headerRow.addView(btnToggle)
+        headerRow.addView(btnClose)
+        container.addView(headerRow)
+
+        val ctxText = TextView(this).apply {
+            setTextColor(Color.parseColor("#9CA3AF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(4), 0, dp(6))
+        }
+        container.addView(ctxText)
+
+        val cards = (0..2).map { idx ->
+            TextView(this).apply {
+                setTextColor(Color.parseColor("#F3F4F6"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#2A2F38"))
+                    cornerRadius = dp(10).toFloat()
+                }
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (idx > 0) topMargin = dp(6)
+                }
+                setOnClickListener {
+                    val chosen = text?.toString()?.trim().orEmpty()
+                    if (chosen.isNotEmpty() && !chosen.startsWith("生成中")) {
+                        handleOverlayReplyChosen(chosen)
+                    }
+                }
+            }
+        }
+        cards.forEach { container.addView(it) }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            x = 0
+            y = dp(76)
+        }
+
+        try {
+            wm.addView(container, params)
+            overlayView = container
+            tvOverlayHeader = headerText
+            tvOverlayContext = ctxText
+            replyCardViews = cards
+        } catch (_: Exception) {
+            overlayView = null
+        }
+    }
+
+    private fun showOverlayLoading(title: String, latestIncoming: String, msgCount: Int) {
+        ensureOverlayCreated()
+        tvOverlayHeader?.text = "AI 嘴替 · $title（已读 $msgCount 条）"
+        tvOverlayContext?.text = "对方：$latestIncoming"
+        replyCardViews.forEachIndexed { idx, tv ->
+            tv.text = if (idx == 0) "生成中..." else ""
+            tv.visibility = if (idx == 0 && !overlayCollapsed) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun showOverlayReplies(response: SuggestResponse) {
+        val list = listOf(response.r1, response.r2, response.r3)
+        tvOverlayHeader?.text = "点一下直接填进输入框（不自动发送）"
+        replyCardViews.forEachIndexed { idx, tv ->
+            tv.text = list[idx]
+            tv.visibility = if (overlayCollapsed) View.GONE else View.VISIBLE
+        }
+    }
+
+    private fun handleOverlayReplyChosen(replyText: String) {
+        val filled = fillChatInputBox(replyText)
+        if (!filled) {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            clipboard?.setPrimaryClip(ClipData.newPlainText("ai_reply", replyText))
+            Toast.makeText(this, "未找到输入框，已复制到剪贴板", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "已填入输入框", Toast.LENGTH_SHORT).show()
+        }
+
+        val contactId = lastOverlayContact?.id ?: 1
+        val incoming = lastOverlayIncoming
+        val db = LocalDbHelper(this)
+        try {
+            if (incoming.isNotBlank()) {
+                db.addChatLog(contactId, incoming, replyText)
+            }
+            db.addConversationMessage(contactId, "me", replyText, "overlay")
+        } finally {
+            db.close()
+        }
+
+        removeOverlay()
+    }
+
+    private fun fillChatInputBox(text: String): Boolean {
+        val chatRoot = findChatAppRoot() ?: return false
+        val editNode = findBestEditText(chatRoot) ?: return false
+
+        editNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        return editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    private fun findBestEditText(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val results = mutableListOf<AccessibilityNodeInfo>()
+        collectEditTexts(root, results)
+        return results.maxByOrNull { node ->
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            rect.bottom
+        }
+    }
+
+    private fun collectEditTexts(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
+        node ?: return
+        if (node.isVisibleToUser && node.isEditable) {
+            out.add(node)
+        } else if (node.isVisibleToUser && (node.className?.toString()?.contains("EditText", true) == true)) {
+            out.add(node)
+        }
+        for (i in 0 until node.childCount) {
+            collectEditTexts(node.getChild(i), out)
+        }
+    }
+
+    private fun removeOverlay() {
+        val view = overlayView ?: return
+        try {
+            windowManager?.removeView(view)
+        } catch (_: Exception) {
+        } finally {
+            overlayView = null
+            tvOverlayHeader = null
+            tvOverlayContext = null
+            replyCardViews = emptyList()
+        }
+    }
+
+    private fun findChatAppRoot(): AccessibilityNodeInfo? {
+        val activeWindows = windows ?: emptyList()
         for (window in activeWindows) {
             val root = window.root ?: continue
             val pkg = root.packageName?.toString().orEmpty()
             if (pkg in ALLOWED_PACKAGES) {
-                targetRoot = root
-                targetPkg = pkg
-                break
+                return root
             }
         }
+        val fallback = rootInActiveWindow ?: return null
+        return if (fallback.packageName?.toString().orEmpty() in ALLOWED_PACKAGES) fallback else null
+    }
 
-        if (targetRoot == null) {
-            val fallbackRoot = rootInActiveWindow ?: return null
-            val pkg = fallbackRoot.packageName?.toString().orEmpty()
-            if (pkg !in ALLOWED_PACKAGES) return null
-            targetRoot = fallbackRoot
-            targetPkg = pkg
-        }
+    fun captureCurrentChat(maxMessages: Int = 16): CapturedScreenChat? {
+        val targetRoot = findChatAppRoot() ?: return null
+        val targetPkg = targetRoot.packageName?.toString().orEmpty()
 
         val metrics = resources.displayMetrics
         val screenWidth = metrics.widthPixels.coerceAtLeast(1)
@@ -55,10 +398,8 @@ class ChatAccessibilityService : AccessibilityService() {
 
         val candidates = mutableListOf<ScreenTextItem>()
         collectTextNodes(targetRoot, candidates)
-
         if (candidates.isEmpty()) return null
 
-        // 提取顶部导航栏标题（用于自动匹配联系人）
         val titleCandidate = candidates
             .filter { item ->
                 item.bounds.top >= 0 &&
@@ -72,11 +413,10 @@ class ChatAccessibilityService : AccessibilityService() {
             ?.text
             .orEmpty()
 
-        // 按纵向坐标排序，仅保留正文区域内的消息气泡文本
         val messageNodes = candidates
             .filter { item ->
                 val topOk = item.bounds.top > screenHeight * 0.12f
-                val bottomOk = item.bounds.bottom < screenHeight * 0.90f
+                val bottomOk = item.bounds.bottom < screenHeight * 0.88f
                 topOk && bottomOk && !isNoiseText(item.text)
             }
             .sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }))
@@ -88,9 +428,8 @@ class ChatAccessibilityService : AccessibilityService() {
             val centerX = item.bounds.centerX().toFloat()
             val widthRatio = item.bounds.width().toFloat() / screenWidth.toFloat()
 
-            // 居中且较短的文本通常是时间分割线或系统提示，直接跳过
-            val isCenteredShort = centerX in (screenWidth * 0.38f)..(screenWidth * 0.62f) &&
-                widthRatio < 0.55f
+            val isCenteredShort = centerX in (screenWidth * 0.36f)..(screenWidth * 0.64f) &&
+                widthRatio < 0.58f
             if (isCenteredShort) continue
 
             val role = if (centerX > screenWidth * 0.52f) "me" else "them"
@@ -114,20 +453,35 @@ class ChatAccessibilityService : AccessibilityService() {
         )
     }
 
+    private fun findContactByTitle(title: String, contacts: List<Contact>): Contact? {
+        if (title.isBlank()) return null
+        return contacts.firstOrNull { contact ->
+            contact.matchKeywords().any { kw ->
+                title.equals(kw, ignoreCase = true) || title.contains(kw, ignoreCase = true)
+            }
+        }
+    }
+
     private fun collectTextNodes(node: AccessibilityNodeInfo?, out: MutableList<ScreenTextItem>) {
         node ?: return
         if (!node.isVisibleToUser) return
 
         val clsName = node.className?.toString().orEmpty()
-        // 跳过输入框，避免把正在编辑的草稿当成对方消息
         if (clsName.contains("EditText", ignoreCase = true)) return
 
-        val text = node.text?.toString()?.trim().orEmpty()
-        if (text.isNotEmpty() && text.length <= 500) {
+        val rawText = node.text?.toString()?.trim().orEmpty()
+        val rawDesc = node.contentDescription?.toString()?.trim().orEmpty()
+        val chosen = when {
+            rawText.isNotEmpty() -> rawText
+            rawDesc.length in 2..160 && clsName.contains("TextView", true) -> rawDesc
+            else -> ""
+        }
+
+        if (chosen.isNotEmpty() && chosen.length <= 500) {
             val rect = Rect()
             node.getBoundsInScreen(rect)
             if (rect.width() > 0 && rect.height() > 0) {
-                out.add(ScreenTextItem(text = text, bounds = rect))
+                out.add(ScreenTextItem(text = chosen, bounds = rect))
             }
         }
 
@@ -140,8 +494,16 @@ class ChatAccessibilityService : AccessibilityService() {
         if (text.isBlank()) return true
         if (text in NOISE_LABELS) return true
         if (TIME_REGEX.matches(text)) return true
-        if (text.startsWith("你拍了拍") || text.startsWith("撤回了一条消息")) return true
+        if (text.startsWith("你拍了拍") || text.startsWith("撤回了一条消息") || text.startsWith("以上是打招呼")) return true
         return false
+    }
+
+    private fun dp(value: Int): Int {
+        return TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            resources.displayMetrics
+        ).toInt()
     }
 
     private data class ScreenTextItem(
@@ -154,6 +516,8 @@ class ChatAccessibilityService : AccessibilityService() {
         var instance: ChatAccessibilityService? = null
             private set
 
+        private const val AUTO_CAPTURE_DEBOUNCE_MS = 1400L
+
         val ALLOWED_PACKAGES = setOf(
             "com.tencent.mm",            // 微信
             "com.tencent.mobileqq",      // QQ
@@ -164,7 +528,8 @@ class ChatAccessibilityService : AccessibilityService() {
 
         private val NOISE_LABELS = setOf(
             "发送", "按住 说话", "按住说话", "松开 结束", "表情", "返回", "更多",
-            "更多功能按钮", "更多信息", "聊天信息", "切换为键盘", "语音", "输入消息"
+            "更多功能按钮", "更多信息", "聊天信息", "切换为键盘", "语音", "输入消息",
+            "已读", "未读", "照片", "拍摄", "视频通话", "位置", "红包", "转账", "收藏"
         )
 
         private val TIME_REGEX = Regex(

@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="无障碍多轮读屏 + 连续通知队列 + 联系人长期记忆"
+            android:text="进聊天页自动读对话并悬浮给建议，点一下直填输入框"
             android:textColor="@color/kb_text_secondary"
             android:textSize="13sp" />
 
@@ -89,11 +89,35 @@
                 android:textColorHint="@color/kb_text_secondary"
                 android:textSize="14sp" />
 
+            <EditText
+                android:id="@+id/etMyPersona"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_card"
+                android:gravity="top|start"
+                android:hint="我平时的说话风格/人设（如：男生，说话直爽简短，不用波浪号和表情，偶尔冷幽默）"
+                android:inputType="textMultiLine"
+                android:minLines="2"
+                android:padding="12dp"
+                android:textColor="@color/kb_text_primary"
+                android:textColorHint="@color/kb_text_secondary"
+                android:textSize="13sp" />
+
+            <CheckBox
+                android:id="@+id/cbAutoOverlay"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="进入微信/QQ 聊天页自动浮窗生成回复（免切输入法）"
+                android:textColor="@color/kb_text_primary"
+                android:textSize="13sp" />
+
             <TextView
                 android:id="@+id/btnSaveApiConfig"
                 android:layout_width="match_parent"
                 android:layout_height="42dp"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:background="@drawable/bg_primary_button"
                 android:clickable="true"
                 android:focusable="true"

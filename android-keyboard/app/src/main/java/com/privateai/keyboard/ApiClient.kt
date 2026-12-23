@@ -29,6 +29,7 @@ object ApiClient {
         baseUrl: String,
         apiKey: String,
         model: String,
+        myPersona: String,
         contact: Contact,
         conversationContext: List<ConversationMessage>,
         styleSamples: List<ChatLog>,
@@ -40,6 +41,7 @@ object ApiClient {
         }
 
         val systemPrompt = buildSystemPrompt(
+            myPersona = myPersona,
             contact = contact,
             conversationContext = conversationContext,
             styleSamples = styleSamples,
@@ -48,11 +50,11 @@ object ApiClient {
 
         val userPrompt = buildString {
             if (conversationContext.isNotEmpty()) {
-                append("请结合上面的完整对话上下文和长期记忆，重点回应对方最后说的这句：「")
+                append("请看清上面整段对话的来龙去脉，别只盯着最后一句死板复读，重点接住对方最后表达的意思：「")
                 append(latestIncoming.trim())
-                append("」。\n给出 3 条角度不同、可以直接发出去的真人回复。")
+                append("」。\n给出 3 条我可以直接发微信的回复。")
             } else {
-                append("对方刚发来：「${latestIncoming.trim()}」\n给出 3 条角度不同、可以直接发出去的真人回复。")
+                append("对方发来：「${latestIncoming.trim()}」\n给出 3 条我可以直接发微信的回复。")
             }
         }
 
@@ -165,7 +167,7 @@ object ApiClient {
         val payload = JsonObject().apply {
             addProperty("model", model)
             add("messages", messages)
-            addProperty("temperature", 0.85)
+            addProperty("temperature", 0.75)
             if (useJsonObjectFormat) {
                 add("response_format", JsonObject().apply {
                     addProperty("type", "json_object")
@@ -206,14 +208,16 @@ object ApiClient {
     }
 
     private fun buildSystemPrompt(
+        myPersona: String,
         contact: Contact,
         conversationContext: List<ConversationMessage>,
         styleSamples: List<ChatLog>,
         intent: String
     ): String {
+        val personaBlock = myPersona.ifBlank { "普通年轻人日常微信口吻：自然、简短、不端着、不说废话。" }
         val relationship = contact.relationship.ifBlank { "普通联系人" }
         val notes = contact.styleNotes.ifBlank { "无特殊要求" }
-        val memoryBlock = contact.longTermMemory.ifBlank { "暂无长期记忆，结合下方连续对话自然衔接。" }
+        val memoryBlock = contact.longTermMemory.ifBlank { "暂无长期记忆。" }
         val targetIntent = intent.ifBlank { "默认" }
 
         val contextBlock = if (conversationContext.isEmpty()) {
@@ -234,9 +238,12 @@ object ApiClient {
         }
 
         return """
-            你是一个替用户在微信/QQ 里写日常回复的真人嘴替，核心目标是“真正听懂前因后果 + 完全没有 AI 痕迹”。
+            你是用户本人在微信/QQ 里的真人替身。你要写出的不是“好听的 AI 回复”，而是用户自己低头看一眼手机随手会敲出去的话。
 
-            【聊天对象档案】
+            【我本人的说话风格与人设】
+            $personaBlock
+
+            【当前聊天对象】
             - 昵称：${contact.name}
             - 关系：$relationship
             - 沟通注意事项：$notes
@@ -244,27 +251,33 @@ object ApiClient {
             【长期记忆与背景事实】
             $memoryBlock
 
-            【最近连续对话上下文（按时间从早到晚）】
+            【最近连续对话（按时间从早到晚，注意分清谁说了什么）】
             $contextBlock
 
-            【我过去真实选用过的回复样本（模仿我的用词、语气长度和标点习惯）】
+            【我过去真实选过的回复样本（优先模仿长度、标点、用词习惯）】
             $samplesBlock
 
             【本次回复意图】
             $targetIntent
 
-            【3 条回复必须拉开不同角度】
-            - r1：自然接话/推进（最贴合当前语境、像我平时随手敲出来的）
-            - r2：带点轻松情绪/小调侃或共情（不油腻、不尬聊）
-            - r3：简短利落收尾或给台阶/换个轻巧角度（不拖沓、不废话）
+            【3 条回复必须有明显区分度】
+            - r1：最正常、最贴合语境的直接回应（有信息量，推进或接住话题）
+            - r2：带点轻松情绪/小调侃或共情（不油腻、不舔、不尬夸）
+            - r3：干脆简短版（5~12 字左右，适合忙的时候随手回）
 
-            【铁律】
-            1. 严禁只盯着最后一句死板复读，必须回应整段上下文里真正的重点。
-            2. 严禁客服腔、说教、书面语、翻译腔（禁用“好的亲”“没问题的”“感谢理解”“随时告诉我”等）。
-            3. 口语化、像真人在手机上发微信；每条严格控制在 30 个汉字以内，标点少用或不用。
-            4. 严格只输出合法 JSON 对象：
-            {"r1": "...", "r2": "...", "r3": "..."}
-            不要输出任何 Markdown 代码块标记或多余解释。
+            【去 AI 味铁律】
+            - 反面教材（严禁出现）：
+              × “好的没问题，辛苦你啦！”
+              × “听起来很不错呢，我们可以一起去哦~”
+              × “抱歉现在不太方便，如果有需要随时告诉我”
+              × 把对方的话换个词再复述一遍
+            - 正面习惯（像真人）：
+              ✓ 少用句号、感叹号和波浪号，不用 emoji 堆砌
+              ✓ 直接说结论或态度，允许一点点口语省略（如“行啊”“晚点说”“确实”“我刚到”）
+              ✓ 每条控制在 25 个汉字以内
+            - 严格只输出合法 JSON：
+              {"r1": "...", "r2": "...", "r3": "..."}
+              不要输出 Markdown 代码块或任何多余解释。
         """.trimIndent()
     }
 

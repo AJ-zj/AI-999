@@ -33,6 +33,22 @@ class PrefsManager(context: Context) {
         prefs.edit().putString(KEY_MODEL, cleaned).apply()
     }
 
+    fun getMyPersona(): String {
+        return prefs.getString(KEY_MY_PERSONA, "")?.trim().orEmpty()
+    }
+
+    fun setMyPersona(persona: String) {
+        prefs.edit().putString(KEY_MY_PERSONA, persona.trim()).apply()
+    }
+
+    fun isAutoOverlayEnabled(): Boolean {
+        return prefs.getBoolean(KEY_AUTO_OVERLAY_ENABLED, true)
+    }
+
+    fun setAutoOverlayEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_OVERLAY_ENABLED, enabled).apply()
+    }
+
     fun getSelectedContactId(): Int {
         return prefs.getInt(KEY_SELECTED_CONTACT_ID, 1)
     }
@@ -84,6 +100,8 @@ class PrefsManager(context: Context) {
         private const val KEY_BASE_URL = "llm_base_url"
         private const val KEY_API_KEY = "llm_api_key"
         private const val KEY_MODEL = "llm_model"
+        private const val KEY_MY_PERSONA = "my_persona"
+        private const val KEY_AUTO_OVERLAY_ENABLED = "auto_overlay_enabled"
         private const val KEY_SELECTED_CONTACT_ID = "selected_contact_id"
 
         private const val KEY_NOTIF_CONTACT_ID = "pending_notif_contact_id"

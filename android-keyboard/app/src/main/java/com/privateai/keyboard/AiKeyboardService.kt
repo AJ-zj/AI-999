@@ -38,6 +38,7 @@ class AiKeyboardService : InputMethodService() {
     private var selectedIntent: String = "默认"
     private var lastIncomingText: String = ""
     private var lastSourceWasNotification: Boolean = false
+    private var lastGeneratedHash: String = ""
     private var hasValidReplies: Boolean = false
     private var suggestJob: Job? = null
 
@@ -85,18 +86,18 @@ class AiKeyboardService : InputMethodService() {
         }
 
         btnReadAndGenerate.setOnClickListener {
-            readContextAndSuggest()
+            readContextAndSuggest(force = true)
         }
 
         loadContactsFromLocalDb()
-        applyInitialHint()
+        applyInitialHintAndAutoTrigger()
         return root
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         loadContactsFromLocalDb()
-        applyInitialHint()
+        applyInitialHintAndAutoTrigger()
     }
 
     override fun onDestroy() {
@@ -110,6 +111,7 @@ class AiKeyboardService : InputMethodService() {
             chipView.setOnClickListener {
                 selectedIntent = intentLabel
                 refreshIntentChipStyles()
+                readContextAndSuggest(force = true)
             }
         }
         refreshIntentChipStyles()
@@ -161,29 +163,13 @@ class AiKeyboardService : InputMethodService() {
         }
     }
 
-    private fun applyInitialHint() {
-        // 1. 若无障碍服务在线且正在聊天界面，提示可自动读取屏幕多条对话
-        val screenChat = ChatAccessibilityService.instance?.captureCurrentChat(maxMessages = 16)
-        if (screenChat != null && screenChat.messages.isNotEmpty()) {
-            autoSelectContactByTitle(screenChat.chatTitle)
-            tvStatus?.text = if (screenChat.chatTitle.isNotBlank()) {
-                "已就绪：将读取「${screenChat.chatTitle}」最近 ${screenChat.messages.size} 条对话"
-            } else {
-                "已就绪：将读取当前屏幕最近 ${screenChat.messages.size} 条对话"
-            }
+    private fun applyInitialHintAndAutoTrigger() {
+        if (prefs.getApiKey().isBlank()) {
+            tvStatus?.text = "请先在「AI 聊天嘴替」App 填写 API Key"
             return
         }
-
-        // 2. 否则检查白名单新消息通知
-        val pending = prefs.getPendingNotification() ?: return
-        val matchIndex = contacts.indexOfFirst { it.id == pending.contactId }
-        if (matchIndex >= 0) {
-            selectedContactId = pending.contactId
-            prefs.setSelectedContactId(selectedContactId)
-            spinnerContacts?.setSelection(matchIndex, false)
-        }
-        val preview = if (pending.text.length > 20) "${pending.text.take(20)}..." else pending.text
-        tvStatus?.text = "白名单新消息「${pending.sender}」：$preview"
+        // 自动读取上下文并触发生成（内容未变化时自动跳过，避免重复扣费）
+        readContextAndSuggest(force = false)
     }
 
     private fun autoSelectContactByTitle(title: String) {
@@ -221,15 +207,15 @@ class AiKeyboardService : InputMethodService() {
                         db.addChatLog(contactIdSnapshot, incomingSnapshot, replyText)
                     }
                     db.addConversationMessage(contactIdSnapshot, "me", replyText, "ime")
-                    tvStatus?.text = "已上屏并记入本地连续对话与记忆库"
+                    tvStatus?.text = "已填入输入框并记入本地记忆库"
                 } catch (_: Exception) {
-                    tvStatus?.text = "已上屏"
+                    tvStatus?.text = "已填入输入框"
                 }
             }
         }
     }
 
-    private fun readContextAndSuggest() {
+    private fun readContextAndSuggest(force: Boolean) {
         val apiKey = prefs.getApiKey()
         if (apiKey.isBlank()) {
             tvStatus?.text = "请先打开「AI 聊天嘴替」App 填写 API Key"
@@ -248,7 +234,7 @@ class AiKeyboardService : InputMethodService() {
             latestIncoming = screenChat.messages.lastOrNull { it.role == "them" }?.content
                 ?: screenChat.messages.last().content
             lastSourceWasNotification = false
-            sourceLabel = "屏幕上下文 ${contextMessages.size} 条"
+            sourceLabel = "屏幕 ${contextMessages.size} 条"
         } else {
             // 优先级 2：白名单通知队列（本地 SQLite 最近 20 条连续消息）
             val pending = prefs.getPendingNotification()
@@ -266,7 +252,7 @@ class AiKeyboardService : InputMethodService() {
                 contextMessages = storedConversation
                 latestIncoming = pending.text.trim()
                 lastSourceWasNotification = true
-                sourceLabel = "通知上下文 ${contextMessages.size.coerceAtLeast(1)} 条"
+                sourceLabel = "通知 ${contextMessages.size.coerceAtLeast(1)} 条"
             } else {
                 // 优先级 3：剪贴板兜底（仍会带上该联系人本地已有连续对话和长期记忆）
                 val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -282,7 +268,7 @@ class AiKeyboardService : InputMethodService() {
                     latestIncoming = clipText
                     lastSourceWasNotification = false
                     sourceLabel = if (storedConversation.isNotEmpty()) {
-                        "剪贴板+本地 ${storedConversation.size} 条"
+                        "剪贴板+${storedConversation.size}条"
                     } else {
                         "剪贴板"
                     }
@@ -291,13 +277,21 @@ class AiKeyboardService : InputMethodService() {
                     latestIncoming = storedConversation.lastOrNull { it.role == "them" }?.content
                         ?: storedConversation.last().content
                     lastSourceWasNotification = false
-                    sourceLabel = "本地记忆 ${storedConversation.size} 条"
+                    sourceLabel = "记忆 ${storedConversation.size} 条"
                 } else {
-                    tvStatus?.text = "未抓到屏幕对话/新通知，剪贴板也为空"
+                    if (force) {
+                        tvStatus?.text = "未抓到屏幕对话/新通知，剪贴板也为空"
+                    }
                     return
                 }
             }
         }
+
+        val currentHash = "${selectedContactId}|${selectedIntent}|${latestIncoming}|${contextMessages.size}".hashCode().toString()
+        if (!force && currentHash == lastGeneratedHash && hasValidReplies) {
+            return
+        }
+        lastGeneratedHash = currentHash
 
         val contact = db.getContact(selectedContactId)
             ?: contacts.firstOrNull()
@@ -305,12 +299,14 @@ class AiKeyboardService : InputMethodService() {
         val styleSamples = db.getRecentChatLogs(contact.id, limit = 10)
 
         lastIncomingText = latestIncoming
-        tvStatus?.text = "[$sourceLabel] 正在生成（$selectedIntent）..."
+        val preview = if (latestIncoming.length > 18) "${latestIncoming.take(18)}..." else latestIncoming
+        tvStatus?.text = "[$sourceLabel] 读到：$preview"
         setLoading(true)
 
         suggestJob?.cancel()
         val baseUrl = prefs.getBaseUrl()
         val model = prefs.getModel()
+        val persona = prefs.getMyPersona()
         val intent = selectedIntent
 
         suggestJob = serviceScope.launch {
@@ -319,6 +315,7 @@ class AiKeyboardService : InputMethodService() {
                     baseUrl = baseUrl,
                     apiKey = apiKey,
                     model = model,
+                    myPersona = persona,
                     contact = contact,
                     conversationContext = contextMessages,
                     styleSamples = styleSamples,
@@ -326,7 +323,7 @@ class AiKeyboardService : InputMethodService() {
                     intent = intent
                 )
                 renderSuggestions(listOf(response.r1, response.r2, response.r3))
-                tvStatus?.text = "已基于 $sourceLabel 生成，点卡片直接上屏"
+                tvStatus?.text = "[$sourceLabel] 刚读到：$preview（点卡片填入）"
             } catch (e: Exception) {
                 hasValidReplies = false
                 tvStatus?.text = "生成失败：${e.message ?: "请检查网络与 API 配置"}"

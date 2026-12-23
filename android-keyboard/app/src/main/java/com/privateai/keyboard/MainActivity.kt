@@ -26,6 +26,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etBaseUrl: EditText
     private lateinit var etApiKey: EditText
     private lateinit var etModel: EditText
+    private lateinit var etMyPersona: EditText
+    private lateinit var cbAutoOverlay: CheckBox
     private lateinit var tvApiStatus: TextView
     private lateinit var tvNotifPermissionStatus: TextView
     private lateinit var tvAccessibilityStatus: TextView
@@ -54,6 +56,8 @@ class MainActivity : AppCompatActivity() {
         etBaseUrl = findViewById(R.id.etBaseUrl)
         etApiKey = findViewById(R.id.etApiKey)
         etModel = findViewById(R.id.etModel)
+        etMyPersona = findViewById(R.id.etMyPersona)
+        cbAutoOverlay = findViewById(R.id.cbAutoOverlay)
         tvApiStatus = findViewById(R.id.tvApiStatus)
         tvNotifPermissionStatus = findViewById(R.id.tvNotifPermissionStatus)
         tvAccessibilityStatus = findViewById(R.id.tvAccessibilityStatus)
@@ -73,6 +77,12 @@ class MainActivity : AppCompatActivity() {
         etBaseUrl.setText(prefs.getBaseUrl())
         etApiKey.setText(prefs.getApiKey())
         etModel.setText(prefs.getModel())
+        etMyPersona.setText(prefs.getMyPersona())
+        cbAutoOverlay.isChecked = prefs.isAutoOverlayEnabled()
+
+        cbAutoOverlay.setOnCheckedChangeListener { _, isChecked ->
+            prefs.setAutoOverlayEnabled(isChecked)
+        }
 
         if (prefs.getApiKey().isNotBlank()) {
             tvApiStatus.text = "已保存本机配置（模型：${prefs.getModel()}），户外 4G/5G 可直连"
@@ -144,9 +154,9 @@ class MainActivity : AppCompatActivity() {
         ).orEmpty()
         val a11yEnabled = enabledAccessibility.contains(packageName) || ChatAccessibilityService.instance != null
         tvAccessibilityStatus.text = if (a11yEnabled) {
-            "无障碍读屏权限：已开启（点生成时自动读取当前微信/QQ 多条对话）"
+            "无障碍读屏权限：已开启（进聊天页自动读对话并悬浮给建议）"
         } else {
-            "无障碍读屏权限：未开启（强烈建议开启，才能看懂多轮聊天上下文）"
+            "无障碍读屏权限：未开启（开启后进聊天页就能自动悬浮给回复）"
         }
     }
 
@@ -154,10 +164,13 @@ class MainActivity : AppCompatActivity() {
         val baseUrl = etBaseUrl.text.toString().trim()
         val apiKey = etApiKey.text.toString().trim()
         val model = etModel.text.toString().trim()
+        val persona = etMyPersona.text.toString().trim()
 
         prefs.setBaseUrl(baseUrl)
         prefs.setApiKey(apiKey)
         prefs.setModel(model)
+        prefs.setMyPersona(persona)
+        prefs.setAutoOverlayEnabled(cbAutoOverlay.isChecked)
 
         etBaseUrl.setText(prefs.getBaseUrl())
         etModel.setText(prefs.getModel())
