@@ -100,17 +100,15 @@ class ChatAccessibilityService : AccessibilityService() {
         val prefs = PrefsManager(this)
         if (!prefs.isAutoOverlayEnabled() || prefs.getApiKey().isBlank()) return
 
-        val screenChat = captureCurrentChat(maxMessages = 16) ?: return
+        val screenChat = captureCurrentChat(maxMessages = 30) ?: return
         if (screenChat.messages.isEmpty()) return
 
-        // 仅当存在明确聊天标题且非列表页，且最后一条消息来自对方时自动触发
         val lastMsg = screenChat.messages.last()
-        if (lastMsg.role != "them") {
-            return
-        }
 
         val hashSource = buildString {
             append(screenChat.chatTitle)
+            append("|")
+            append(screenChat.messages.size)
             append("|")
             screenChat.messages.takeLast(4).forEach {
                 append(it.role).append(":").append(it.content).append(";")
@@ -131,18 +129,20 @@ class ChatAccessibilityService : AccessibilityService() {
                 ?: allContacts.firstOrNull { it.id == prefs.getSelectedContactId() }
                 ?: allContacts.firstOrNull()
                 ?: Contact(id = 1, name = screenChat.chatTitle.ifBlank { "默认通用" })
+            persistScreenMessages(db, matchedContact.id, screenChat.messages)
             styleSamples = db.getRecentChatLogs(matchedContact.id, limit = 10)
         } finally {
             db.close()
         }
 
         lastOverlayContact = matchedContact
-        lastOverlayIncoming = lastMsg.content
+        lastOverlayIncoming = screenChat.messages.lastOrNull { it.role == "them" }?.content
+            ?: lastMsg.content
         overlayCollapsed = false
 
         showOverlayLoading(
             title = screenChat.chatTitle.ifBlank { matchedContact.name },
-            latestIncoming = lastMsg.content,
+            lastMsg = lastMsg,
             msgCount = screenChat.messages.size
         )
 
@@ -285,10 +285,11 @@ class ChatAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun showOverlayLoading(title: String, latestIncoming: String, msgCount: Int) {
+    private fun showOverlayLoading(title: String, lastMsg: ConversationMessage, msgCount: Int) {
         ensureOverlayCreated()
+        val rolePrefix = if (lastMsg.role == "me") "我" else "对方"
         tvOverlayHeader?.text = "AI 嘴替 · $title（已读 $msgCount 条）"
-        tvOverlayContext?.text = "对方：$latestIncoming"
+        tvOverlayContext?.text = "$rolePrefix：${lastMsg.content}"
         replyCardViews.forEachIndexed { idx, tv ->
             tv.text = if (idx == 0) "生成中..." else ""
             tv.visibility = if (idx == 0 && !overlayCollapsed) View.VISIBLE else View.GONE
@@ -388,7 +389,7 @@ class ChatAccessibilityService : AccessibilityService() {
         return if (fallback.packageName?.toString().orEmpty() in ALLOWED_PACKAGES) fallback else null
     }
 
-    fun captureCurrentChat(maxMessages: Int = 16): CapturedScreenChat? {
+    fun captureCurrentChat(maxMessages: Int = 30): CapturedScreenChat? {
         val targetRoot = findChatAppRoot() ?: return null
         val targetPkg = targetRoot.packageName?.toString().orEmpty()
 
@@ -517,6 +518,37 @@ class ChatAccessibilityService : AccessibilityService() {
             private set
 
         private const val AUTO_CAPTURE_DEBOUNCE_MS = 1400L
+
+        fun persistScreenMessages(
+            db: LocalDbHelper,
+            contactId: Int,
+            messages: List<ConversationMessage>
+        ) {
+            if (messages.isEmpty()) return
+            val existing = db.getRecentConversation(contactId, limit = 60)
+                .map { it.role to it.content }
+            val incoming = messages.map { it.role to it.content }
+
+            val maxOverlap = minOf(existing.size, incoming.size)
+            var overlap = 0
+            for (k in maxOverlap downTo 1) {
+                if (existing.subList(existing.size - k, existing.size) == incoming.subList(0, k)) {
+                    overlap = k
+                    break
+                }
+            }
+
+            val toInsert = if (overlap == 0 && incoming.size >= 2 && existing.size >= incoming.size) {
+                val idx = java.util.Collections.indexOfSubList(existing, incoming)
+                if (idx >= 0) emptyList() else messages
+            } else {
+                messages.drop(overlap)
+            }
+
+            toInsert.forEach { msg ->
+                db.addConversationMessage(contactId, msg.role, msg.content, "screen")
+            }
+        }
 
         val ALLOWED_PACKAGES = setOf(
             "com.tencent.mm",            // 微信

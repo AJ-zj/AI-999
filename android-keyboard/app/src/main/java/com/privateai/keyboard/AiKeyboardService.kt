@@ -223,20 +223,21 @@ class AiKeyboardService : InputMethodService() {
         }
 
         // 优先级 1：无障碍服务抓取当前微信/QQ 聊天屏最近多条对话
-        val screenChat = ChatAccessibilityService.instance?.captureCurrentChat(maxMessages = 16)
+        val screenChat = ChatAccessibilityService.instance?.captureCurrentChat(maxMessages = 30)
         val contextMessages: List<ConversationMessage>
         val latestIncoming: String
         val sourceLabel: String
 
         if (screenChat != null && screenChat.messages.isNotEmpty()) {
             autoSelectContactByTitle(screenChat.chatTitle)
+            ChatAccessibilityService.persistScreenMessages(db, selectedContactId, screenChat.messages)
             contextMessages = screenChat.messages
             latestIncoming = screenChat.messages.lastOrNull { it.role == "them" }?.content
                 ?: screenChat.messages.last().content
             lastSourceWasNotification = false
             sourceLabel = "屏幕 ${contextMessages.size} 条"
         } else {
-            // 优先级 2：白名单通知队列（本地 SQLite 最近 20 条连续消息）
+            // 优先级 2：白名单通知队列（本地 SQLite 最近 30 条连续消息）
             val pending = prefs.getPendingNotification()
             if (pending != null) {
                 val matchIndex = contacts.indexOfFirst { it.id == pending.contactId }
@@ -247,14 +248,14 @@ class AiKeyboardService : InputMethodService() {
                 }
             }
 
-            val storedConversation = db.getRecentConversation(selectedContactId, limit = 20)
+            val storedConversation = db.getRecentConversation(selectedContactId, limit = 30)
             if (pending != null && pending.text.isNotBlank()) {
                 contextMessages = storedConversation
                 latestIncoming = pending.text.trim()
                 lastSourceWasNotification = true
                 sourceLabel = "通知 ${contextMessages.size.coerceAtLeast(1)} 条"
             } else {
-                // 优先级 3：剪贴板兜底（仍会带上该联系人本地已有连续对话和长期记忆）
+                // 优先级 3：剪贴板兜底（优先识别微信多选复制多轮记录，否则带上本地连续对话和长期记忆）
                 val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 val clipData = clipboard?.primaryClip
                 val clipText = if (clipData != null && clipData.itemCount > 0) {
@@ -264,13 +265,49 @@ class AiKeyboardService : InputMethodService() {
                 }
 
                 if (clipText.isNotEmpty()) {
-                    contextMessages = storedConversation
-                    latestIncoming = clipText
-                    lastSourceWasNotification = false
-                    sourceLabel = if (storedConversation.isNotEmpty()) {
-                        "剪贴板+${storedConversation.size}条"
+                    val myWeChatName = prefs.getMyWeChatName()
+                    val selectedContact = contacts.firstOrNull { it.id == selectedContactId }
+                    val selectedKeywords = selectedContact?.matchKeywords().orEmpty()
+                    val allKeywords = contacts.flatMap { it.matchKeywords() }.distinct()
+                    val initialParsed = WeChatTranscriptParser.parse(
+                        rawText = clipText,
+                        myWeChatName = myWeChatName,
+                        contactKeywords = selectedKeywords.ifEmpty { allKeywords }
+                    )
+
+                    if (initialParsed != null) {
+                        val previousContactId = selectedContactId
+                        if (initialParsed.otherSpeaker.isNotBlank()) {
+                            autoSelectContactByTitle(initialParsed.otherSpeaker)
+                        }
+                        val parsed = if (selectedContactId != previousContactId) {
+                            val matchedKeywords = contacts
+                                .firstOrNull { it.id == selectedContactId }
+                                ?.matchKeywords()
+                                .orEmpty()
+                            WeChatTranscriptParser.parse(
+                                rawText = clipText,
+                                myWeChatName = myWeChatName,
+                                contactKeywords = matchedKeywords
+                            ) ?: initialParsed
+                        } else {
+                            initialParsed
+                        }
+
+                        contextMessages = parsed.messages.takeLast(30)
+                        latestIncoming = contextMessages.lastOrNull { it.role == "them" }?.content
+                            ?: contextMessages.last().content
+                        lastSourceWasNotification = false
+                        sourceLabel = "微信多轮 ${contextMessages.size} 条"
                     } else {
-                        "剪贴板"
+                        contextMessages = storedConversation
+                        latestIncoming = clipText
+                        lastSourceWasNotification = false
+                        sourceLabel = if (storedConversation.isNotEmpty()) {
+                            "剪贴板+${storedConversation.size}条"
+                        } else {
+                            "剪贴板"
+                        }
                     }
                 } else if (storedConversation.isNotEmpty()) {
                     contextMessages = storedConversation
@@ -287,7 +324,8 @@ class AiKeyboardService : InputMethodService() {
             }
         }
 
-        val currentHash = "${selectedContactId}|${selectedIntent}|${latestIncoming}|${contextMessages.size}".hashCode().toString()
+        val lastCtxMsg = contextMessages.lastOrNull()
+        val currentHash = "${selectedContactId}|${selectedIntent}|${latestIncoming}|${contextMessages.size}|${lastCtxMsg?.role}:${lastCtxMsg?.content}".hashCode().toString()
         if (!force && currentHash == lastGeneratedHash && hasValidReplies) {
             return
         }

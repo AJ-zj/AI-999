@@ -41,6 +41,14 @@ class PrefsManager(context: Context) {
         prefs.edit().putString(KEY_MY_PERSONA, persona.trim()).apply()
     }
 
+    fun getMyWeChatName(): String {
+        return prefs.getString(KEY_MY_WECHAT_NAME, "")?.trim().orEmpty()
+    }
+
+    fun setMyWeChatName(name: String) {
+        prefs.edit().putString(KEY_MY_WECHAT_NAME, name.trim()).apply()
+    }
+
     fun isAutoOverlayEnabled(): Boolean {
         return prefs.getBoolean(KEY_AUTO_OVERLAY_ENABLED, true)
     }
@@ -101,6 +109,7 @@ class PrefsManager(context: Context) {
         private const val KEY_API_KEY = "llm_api_key"
         private const val KEY_MODEL = "llm_model"
         private const val KEY_MY_PERSONA = "my_persona"
+        private const val KEY_MY_WECHAT_NAME = "my_wechat_name"
         private const val KEY_AUTO_OVERLAY_ENABLED = "auto_overlay_enabled"
         private const val KEY_SELECTED_CONTACT_ID = "selected_contact_id"
 

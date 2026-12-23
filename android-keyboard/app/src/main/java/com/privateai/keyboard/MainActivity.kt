@@ -27,6 +27,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etApiKey: EditText
     private lateinit var etModel: EditText
     private lateinit var etMyPersona: EditText
+    private lateinit var etMyWeChatName: EditText
     private lateinit var cbAutoOverlay: CheckBox
     private lateinit var tvApiStatus: TextView
     private lateinit var tvNotifPermissionStatus: TextView
@@ -57,6 +58,7 @@ class MainActivity : AppCompatActivity() {
         etApiKey = findViewById(R.id.etApiKey)
         etModel = findViewById(R.id.etModel)
         etMyPersona = findViewById(R.id.etMyPersona)
+        etMyWeChatName = findViewById(R.id.etMyWeChatName)
         cbAutoOverlay = findViewById(R.id.cbAutoOverlay)
         tvApiStatus = findViewById(R.id.tvApiStatus)
         tvNotifPermissionStatus = findViewById(R.id.tvNotifPermissionStatus)
@@ -78,6 +80,7 @@ class MainActivity : AppCompatActivity() {
         etApiKey.setText(prefs.getApiKey())
         etModel.setText(prefs.getModel())
         etMyPersona.setText(prefs.getMyPersona())
+        etMyWeChatName.setText(prefs.getMyWeChatName())
         cbAutoOverlay.isChecked = prefs.isAutoOverlayEnabled()
 
         cbAutoOverlay.setOnCheckedChangeListener { _, isChecked ->
@@ -165,11 +168,13 @@ class MainActivity : AppCompatActivity() {
         val apiKey = etApiKey.text.toString().trim()
         val model = etModel.text.toString().trim()
         val persona = etMyPersona.text.toString().trim()
+        val myWeChatName = etMyWeChatName.text.toString().trim()
 
         prefs.setBaseUrl(baseUrl)
         prefs.setApiKey(apiKey)
         prefs.setModel(model)
         prefs.setMyPersona(persona)
+        prefs.setMyWeChatName(myWeChatName)
         prefs.setAutoOverlayEnabled(cbAutoOverlay.isChecked)
 
         etBaseUrl.setText(prefs.getBaseUrl())
@@ -210,7 +215,31 @@ class MainActivity : AppCompatActivity() {
         val pastedTranscript = etRawTranscript.text.toString().trim()
 
         val transcript = if (pastedTranscript.isNotEmpty()) {
-            pastedTranscript
+            val contactKeywords = buildList {
+                val rawName = etContactName.text.toString().trim()
+                if (rawName.isNotEmpty()) add(rawName)
+                val rawKw = etMatchKeyword.text.toString().trim()
+                if (rawKw.isNotEmpty()) {
+                    addAll(
+                        rawKw.split(Regex("[,，|;；]"))
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                    )
+                }
+            }.distinct()
+            val parsed = WeChatTranscriptParser.parse(
+                rawText = pastedTranscript,
+                myWeChatName = prefs.getMyWeChatName(),
+                contactKeywords = contactKeywords
+            )
+            if (parsed != null) {
+                parsed.messages.joinToString("\n") { msg ->
+                    val who = if (msg.role == "me") "我" else "对方"
+                    "$who：${msg.content}"
+                }
+            } else {
+                pastedTranscript
+            }
         } else {
             val contactId = editingContactId
             if (contactId == null) {
