@@ -138,16 +138,17 @@ class ChatAccessibilityService : AccessibilityService() {
             lastAutoChatHash = currentHash
 
             val db = LocalDbHelper(this@ChatAccessibilityService)
-            val matchedContact: Contact?
+            val matchedContact: Contact
             val styleSamples: List<ChatLog>
             try {
                 val allContacts = db.listContacts()
-                matchedContact = findContactByTitle(screenChat.chatTitle, allContacts)
-                if (matchedContact == null) {
+                val found = findContactByTitle(screenChat.chatTitle, allContacts)
+                if (found == null) {
                     // 群聊、首页或未建档联系人：绝不回落写入其他人的记忆库，也不自动弹浮窗扣费
                     removeOverlay()
                     return@launch
                 }
+                matchedContact = found
                 persistScreenMessages(db, matchedContact.id, screenChat.messages)
                 styleSamples = db.getRecentChatLogs(matchedContact.id, limit = 10)
             } finally {
