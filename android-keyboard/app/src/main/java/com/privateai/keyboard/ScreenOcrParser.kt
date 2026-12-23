@@ -87,17 +87,19 @@ object ScreenOcrParser {
         visionText: com.google.mlkit.vision.text.Text,
         maxMessages: Int
     ): OcrParseResult {
-        val statusBarBottom = (fullScreenHeight * 0.036f).toInt()
-        val titleBarBottom = (fullScreenHeight * 0.125f).toInt()
+        val statusBarBottom = (fullScreenHeight * 0.048f).toInt()
+        val titleBarBottom = (fullScreenHeight * 0.118f).toInt()
+        val idealTitleY = fullScreenHeight * 0.078f
 
-        var chatTitle = ""
+        var bestTitleText = ""
+        var bestTitleScore = Float.MAX_VALUE
         val rawBubbles = mutableListOf<BubbleItem>()
 
         for (block in visionText.textBlocks) {
             val box = block.boundingBox ?: continue
             if (box.width() <= 0 || box.height() <= 0) continue
 
-            // 排除顶部状态栏
+            // 排除顶部状态栏（含 4G/5G/VPN/网速等小图标）
             if (box.bottom <= statusBarBottom) continue
 
             // 排除我们自己的悬浮条区域
@@ -110,17 +112,29 @@ object ScreenOcrParser {
                 .trim()
             if (text.isEmpty() || text.length > 500) continue
 
-            // 顶部导航栏居中标题 -> 联系人名称（按中心点判断，避免 tall bounding box 略微越界漏抓）
+            // 顶部导航栏居中标题 -> 挑选最靠近微信标题栏中心（X=50%, Y=7.8%）且字体够大的候选
             val centerY = box.centerY()
             if (centerY in statusBarBottom..titleBarBottom) {
                 val centerX = box.centerX().toFloat()
-                if (chatTitle.isEmpty() &&
-                    centerX in (screenWidth * 0.20f)..(screenWidth * 0.80f) &&
+                val looksLikeStatusIcon = text.contains("KB/s", true) ||
+                    text.contains("VPN", true) ||
+                    text.contains("4G", true) ||
+                    text.contains("5G", true) ||
+                    text.contains("ン") ||
+                    text.all { !it.isLetterOrDigit() }
+                if (!looksLikeStatusIcon &&
+                    centerX in (screenWidth * 0.22f)..(screenWidth * 0.78f) &&
                     text.length in 1..24 &&
                     text !in NOISE_LABELS &&
                     !TIME_REGEX.matches(text)
                 ) {
-                    chatTitle = text
+                    val distX = abs(centerX - screenWidth * 0.5f) / screenWidth
+                    val distY = abs(centerY - idealTitleY) / fullScreenHeight
+                    val score = distX * 2.0f + distY * 4.0f - (box.height().toFloat() / fullScreenHeight) * 1.5f
+                    if (score < bestTitleScore) {
+                        bestTitleScore = score
+                        bestTitleText = text
+                    }
                 }
                 continue
             }
@@ -183,7 +197,7 @@ object ScreenOcrParser {
         }.takeLast(maxMessages)
 
         return OcrParseResult(
-            chatTitle = chatTitle,
+            chatTitle = bestTitleText,
             messages = messages,
             rawBlockCount = visionText.textBlocks.size
         )
