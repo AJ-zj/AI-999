@@ -41,6 +41,34 @@ class PrefsManager(context: Context) {
         prefs.edit().putInt(KEY_SELECTED_CONTACT_ID, contactId).apply()
     }
 
+    fun savePendingNotification(contactId: Int, sender: String, text: String, timestamp: Long) {
+        prefs.edit()
+            .putInt(KEY_NOTIF_CONTACT_ID, contactId)
+            .putString(KEY_NOTIF_SENDER, sender)
+            .putString(KEY_NOTIF_TEXT, text)
+            .putLong(KEY_NOTIF_TIME, timestamp)
+            .apply()
+    }
+
+    fun getPendingNotification(): PendingNotification? {
+        val text = prefs.getString(KEY_NOTIF_TEXT, "")?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        val contactId = prefs.getInt(KEY_NOTIF_CONTACT_ID, -1)
+        if (contactId <= 0) return null
+        val sender = prefs.getString(KEY_NOTIF_SENDER, "").orEmpty()
+        val time = prefs.getLong(KEY_NOTIF_TIME, 0L)
+        return PendingNotification(contactId = contactId, sender = sender, text = text, timestamp = time)
+    }
+
+    fun clearPendingNotification() {
+        prefs.edit()
+            .remove(KEY_NOTIF_CONTACT_ID)
+            .remove(KEY_NOTIF_SENDER)
+            .remove(KEY_NOTIF_TEXT)
+            .remove(KEY_NOTIF_TIME)
+            .apply()
+    }
+
     private fun normalizeUrl(url: String): String {
         val trimmed = url.trim().trimEnd('/')
         if (trimmed.isEmpty()) return DEFAULT_BASE_URL
@@ -57,6 +85,11 @@ class PrefsManager(context: Context) {
         private const val KEY_API_KEY = "llm_api_key"
         private const val KEY_MODEL = "llm_model"
         private const val KEY_SELECTED_CONTACT_ID = "selected_contact_id"
+
+        private const val KEY_NOTIF_CONTACT_ID = "pending_notif_contact_id"
+        private const val KEY_NOTIF_SENDER = "pending_notif_sender"
+        private const val KEY_NOTIF_TEXT = "pending_notif_text"
+        private const val KEY_NOTIF_TIME = "pending_notif_time"
 
         const val DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
         const val DEFAULT_MODEL = "deepseek-chat"

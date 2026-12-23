@@ -2,5 +2,6 @@
 <resources>
     <string name="app_name">AI 聊天嘴替</string>
     <string name="ime_name">AI 辅助键盘</string>
+    <string name="notif_listener_name">AI 聊天嘴替（指定联系人通知监听）</string>
     <string name="default_backend_url">http://192.168.1.100:8000</string>
 </resources>

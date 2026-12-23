@@ -7,16 +7,26 @@ data class Contact(
     @SerializedName("name") val name: String,
     @SerializedName("relationship") val relationship: String = "",
     @SerializedName("style_notes") val styleNotes: String = "",
+    @SerializedName("listen_enabled") val listenEnabled: Boolean = false,
+    @SerializedName("match_keyword") val matchKeyword: String = "",
     @SerializedName("created_at") val createdAt: String? = null
 ) {
     fun displayLabel(): String {
-        return if (relationship.isNotBlank() && relationship != name) {
+        val base = if (relationship.isNotBlank() && relationship != name) {
             "$name · $relationship"
         } else {
             name
         }
+        return if (listenEnabled) "$base [监听]" else base
     }
 }
+
+data class PendingNotification(
+    val contactId: Int,
+    val sender: String,
+    val text: String,
+    val timestamp: Long
+)
 
 data class ChatLog(
     val id: Int,

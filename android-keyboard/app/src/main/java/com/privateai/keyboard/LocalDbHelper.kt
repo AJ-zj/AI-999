@@ -21,6 +21,8 @@ class LocalDbHelper(context: Context) :
                 name TEXT NOT NULL,
                 relationship TEXT NOT NULL DEFAULT '',
                 style_notes TEXT NOT NULL DEFAULT '',
+                listen_enabled INTEGER NOT NULL DEFAULT 0,
+                match_keyword TEXT NOT NULL DEFAULT '',
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
             """.trimIndent()
@@ -43,7 +45,10 @@ class LocalDbHelper(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // 后续如需扩展表结构在此做增量迁移
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE contacts ADD COLUMN listen_enabled INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE contacts ADD COLUMN match_keyword TEXT NOT NULL DEFAULT ''")
+        }
     }
 
     private fun insertDefaultContact(
@@ -56,6 +61,8 @@ class LocalDbHelper(context: Context) :
             put("name", name)
             put("relationship", relationship)
             put("style_notes", styleNotes)
+            put("listen_enabled", 0)
+            put("match_keyword", "")
         }
         db.insert("contacts", null, values)
     }
@@ -63,19 +70,33 @@ class LocalDbHelper(context: Context) :
     fun listContacts(): List<Contact> {
         val result = mutableListOf<Contact>()
         readableDatabase.rawQuery(
-            "SELECT id, name, relationship, style_notes, created_at FROM contacts ORDER BY id ASC",
+            """
+            SELECT id, name, relationship, style_notes, listen_enabled, match_keyword, created_at
+            FROM contacts
+            ORDER BY id ASC
+            """.trimIndent(),
             null
         ).use { cursor ->
             while (cursor.moveToNext()) {
-                result.add(
-                    Contact(
-                        id = cursor.getInt(0),
-                        name = cursor.getString(1),
-                        relationship = cursor.getString(2) ?: "",
-                        styleNotes = cursor.getString(3) ?: "",
-                        createdAt = cursor.getString(4)
-                    )
-                )
+                result.add(readContact(cursor))
+            }
+        }
+        return result
+    }
+
+    fun getListeningContacts(): List<Contact> {
+        val result = mutableListOf<Contact>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, name, relationship, style_notes, listen_enabled, match_keyword, created_at
+            FROM contacts
+            WHERE listen_enabled = 1
+            ORDER BY id ASC
+            """.trimIndent(),
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(readContact(cursor))
             }
         }
         return result
@@ -83,32 +104,46 @@ class LocalDbHelper(context: Context) :
 
     fun getContact(contactId: Int): Contact? {
         readableDatabase.rawQuery(
-            "SELECT id, name, relationship, style_notes, created_at FROM contacts WHERE id = ?",
+            """
+            SELECT id, name, relationship, style_notes, listen_enabled, match_keyword, created_at
+            FROM contacts
+            WHERE id = ?
+            """.trimIndent(),
             arrayOf(contactId.toString())
         ).use { cursor ->
             if (cursor.moveToFirst()) {
-                return Contact(
-                    id = cursor.getInt(0),
-                    name = cursor.getString(1),
-                    relationship = cursor.getString(2) ?: "",
-                    styleNotes = cursor.getString(3) ?: "",
-                    createdAt = cursor.getString(4)
-                )
+                return readContact(cursor)
             }
         }
         return null
+    }
+
+    private fun readContact(cursor: android.database.Cursor): Contact {
+        return Contact(
+            id = cursor.getInt(0),
+            name = cursor.getString(1),
+            relationship = cursor.getString(2) ?: "",
+            styleNotes = cursor.getString(3) ?: "",
+            listenEnabled = cursor.getInt(4) == 1,
+            matchKeyword = cursor.getString(5) ?: "",
+            createdAt = cursor.getString(6)
+        )
     }
 
     fun upsertContact(
         name: String,
         relationship: String,
         styleNotes: String,
+        listenEnabled: Boolean = false,
+        matchKeyword: String = "",
         contactId: Int? = null
     ): Contact {
         val values = ContentValues().apply {
             put("name", name.trim())
             put("relationship", relationship.trim())
             put("style_notes", styleNotes.trim())
+            put("listen_enabled", if (listenEnabled) 1 else 0)
+            put("match_keyword", matchKeyword.trim())
         }
         val db = writableDatabase
         if (contactId != null && getContact(contactId) != null) {
@@ -169,6 +204,6 @@ class LocalDbHelper(context: Context) :
 
     companion object {
         private const val DB_NAME = "chat_memory.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
     }
 }

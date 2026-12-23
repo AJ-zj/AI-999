@@ -113,7 +113,7 @@
         </LinearLayout>
     </HorizontalScrollView>
 
-    <!-- 大按钮：读取剪贴板并生成 -->
+    <!-- 大按钮：自动读新消息/剪贴板并生成 -->
     <TextView
         android:id="@+id/btnReadAndGenerate"
         android:layout_width="match_parent"
@@ -123,7 +123,7 @@
         android:clickable="true"
         android:focusable="true"
         android:gravity="center"
-        android:text="读取剪贴板并生成"
+        android:text="一键生成回复（新消息 / 剪贴板）"
         android:textColor="@color/kb_accent_text"
         android:textSize="15sp"
         android:textStyle="bold" />
@@ -136,7 +136,7 @@
         android:layout_marginTop="8dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:text="复制对方消息后，点击上方按钮生成回复"
+        android:text="优先读取白名单新消息通知，无新消息时读取剪贴板"
         android:textColor="@color/kb_text_secondary"
         android:textSize="12sp" />
 

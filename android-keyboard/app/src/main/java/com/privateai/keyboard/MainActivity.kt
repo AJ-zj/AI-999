@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.LayoutInflater
 import android.view.View
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -26,11 +27,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etApiKey: EditText
     private lateinit var etModel: EditText
     private lateinit var tvApiStatus: TextView
+    private lateinit var tvNotifPermissionStatus: TextView
     private lateinit var tvContactFormTitle: TextView
     private lateinit var btnResetForm: TextView
     private lateinit var etContactName: EditText
     private lateinit var etContactRelationship: EditText
     private lateinit var etContactNotes: EditText
+    private lateinit var cbListenEnabled: CheckBox
+    private lateinit var etMatchKeyword: EditText
     private lateinit var tvContactsStatus: TextView
     private lateinit var layoutContactsList: LinearLayout
 
@@ -47,11 +51,14 @@ class MainActivity : AppCompatActivity() {
         etApiKey = findViewById(R.id.etApiKey)
         etModel = findViewById(R.id.etModel)
         tvApiStatus = findViewById(R.id.tvApiStatus)
+        tvNotifPermissionStatus = findViewById(R.id.tvNotifPermissionStatus)
         tvContactFormTitle = findViewById(R.id.tvContactFormTitle)
         btnResetForm = findViewById(R.id.btnResetForm)
         etContactName = findViewById(R.id.etContactName)
         etContactRelationship = findViewById(R.id.etContactRelationship)
         etContactNotes = findViewById(R.id.etContactNotes)
+        cbListenEnabled = findViewById(R.id.cbListenEnabled)
+        etMatchKeyword = findViewById(R.id.etMatchKeyword)
         tvContactsStatus = findViewById(R.id.tvContactsStatus)
         layoutContactsList = findViewById(R.id.layoutContactsList)
 
@@ -71,6 +78,10 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
         }
 
+        findViewById<TextView>(R.id.btnOpenNotifSettings).setOnClickListener {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        }
+
         btnResetForm.setOnClickListener {
             resetForm()
         }
@@ -83,11 +94,13 @@ class MainActivity : AppCompatActivity() {
             loadContacts()
         }
 
+        updateNotifPermissionStatus()
         loadContacts()
     }
 
     override fun onResume() {
         super.onResume()
+        updateNotifPermissionStatus()
         loadContacts()
     }
 
@@ -95,6 +108,19 @@ class MainActivity : AppCompatActivity() {
         uiScope.cancel()
         db.close()
         super.onDestroy()
+    }
+
+    private fun updateNotifPermissionStatus() {
+        val enabledListeners = Settings.Secure.getString(
+            contentResolver,
+            "enabled_notification_listeners"
+        ).orEmpty()
+        val isEnabled = enabledListeners.contains(packageName)
+        tvNotifPermissionStatus.text = if (isEnabled) {
+            "通知监听权限：已开启（仅捕获勾选了监听开关的白名单联系人）"
+        } else {
+            "通知监听权限：未开启（可点上方「通知监听权限」开启，未开启时自动用剪贴板）"
+        }
     }
 
     private fun saveAndTestApiConfig() {
@@ -133,8 +159,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadContacts() {
         val contacts = db.listContacts()
+        val listeningCount = contacts.count { it.listenEnabled }
         renderContactList(contacts)
-        tvContactsStatus.text = "手机本地库存有 ${contacts.size} 位联系人（离线可用）"
+        tvContactsStatus.text = "共 ${contacts.size} 位联系人（已开启白名单监听：$listeningCount 位）"
     }
 
     private fun renderContactList(contacts: List<Contact>) {
@@ -144,11 +171,18 @@ class MainActivity : AppCompatActivity() {
         contacts.forEach { contact ->
             val itemView = inflater.inflate(R.layout.item_contact, layoutContactsList, false)
             val logCount = db.countChatLogs(contact.id)
+            val listenTag = if (contact.listenEnabled) " · 监听中" else ""
             itemView.findViewById<TextView>(R.id.tvItemName).text = contact.name
             itemView.findViewById<TextView>(R.id.tvItemRelationship).text =
-                "${contact.relationship.ifBlank { "未设关系" }} · 已学 $logCount 条"
-            itemView.findViewById<TextView>(R.id.tvItemNotes).text =
-                contact.styleNotes.ifBlank { "无特殊沟通备注" }
+                "${contact.relationship.ifBlank { "未设关系" }} · 已学 $logCount 条$listenTag"
+
+            val notesLine = buildString {
+                append(contact.styleNotes.ifBlank { "无特殊沟通备注" })
+                if (contact.listenEnabled && contact.matchKeyword.isNotBlank()) {
+                    append("\n匹配备注：${contact.matchKeyword}")
+                }
+            }
+            itemView.findViewById<TextView>(R.id.tvItemNotes).text = notesLine
 
             itemView.setOnClickListener {
                 editingContactId = contact.id
@@ -157,6 +191,8 @@ class MainActivity : AppCompatActivity() {
                 etContactName.setText(contact.name)
                 etContactRelationship.setText(contact.relationship)
                 etContactNotes.setText(contact.styleNotes)
+                cbListenEnabled.isChecked = contact.listenEnabled
+                etMatchKeyword.setText(contact.matchKeyword)
             }
             layoutContactsList.addView(itemView)
         }
@@ -166,6 +202,8 @@ class MainActivity : AppCompatActivity() {
         val name = etContactName.text.toString().trim()
         val relationship = etContactRelationship.text.toString().trim()
         val notes = etContactNotes.text.toString().trim()
+        val listenEnabled = cbListenEnabled.isChecked
+        val matchKeyword = etMatchKeyword.text.toString().trim()
 
         if (name.isEmpty()) {
             Toast.makeText(this, "请填写联系人昵称", Toast.LENGTH_SHORT).show()
@@ -177,6 +215,8 @@ class MainActivity : AppCompatActivity() {
             name = name,
             relationship = relationship,
             styleNotes = notes,
+            listenEnabled = listenEnabled,
+            matchKeyword = matchKeyword,
             contactId = editingContactId
         )
         Toast.makeText(
@@ -195,5 +235,7 @@ class MainActivity : AppCompatActivity() {
         etContactName.text.clear()
         etContactRelationship.text.clear()
         etContactNotes.text.clear()
+        cbListenEnabled.isChecked = false
+        etMatchKeyword.text.clear()
     }
 }

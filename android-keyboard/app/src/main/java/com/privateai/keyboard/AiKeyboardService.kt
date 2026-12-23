@@ -37,6 +37,7 @@ class AiKeyboardService : InputMethodService() {
     private var selectedContactId: Int = 1
     private var selectedIntent: String = "默认"
     private var lastIncomingText: String = ""
+    private var lastSourceWasNotification: Boolean = false
     private var hasValidReplies: Boolean = false
     private var suggestJob: Job? = null
 
@@ -84,16 +85,18 @@ class AiKeyboardService : InputMethodService() {
         }
 
         btnReadAndGenerate.setOnClickListener {
-            readClipboardAndSuggest()
+            readMessageAndSuggest()
         }
 
         loadContactsFromLocalDb()
+        applyPendingNotificationHint()
         return root
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         loadContactsFromLocalDb()
+        applyPendingNotificationHint()
     }
 
     override fun onDestroy() {
@@ -158,6 +161,19 @@ class AiKeyboardService : InputMethodService() {
         }
     }
 
+    private fun applyPendingNotificationHint() {
+        val pending = prefs.getPendingNotification() ?: return
+        // 如果存在白名单新消息，自动切换到对应联系人
+        val matchIndex = contacts.indexOfFirst { it.id == pending.contactId }
+        if (matchIndex >= 0) {
+            selectedContactId = pending.contactId
+            prefs.setSelectedContactId(selectedContactId)
+            spinnerContacts?.setSelection(matchIndex, false)
+        }
+        val preview = if (pending.text.length > 22) "${pending.text.take(22)}..." else pending.text
+        tvStatus?.text = "新消息「${pending.sender}」：$preview"
+    }
+
     private fun setupReplyCards() {
         replyCards.forEach { card ->
             card.setOnClickListener {
@@ -169,6 +185,11 @@ class AiKeyboardService : InputMethodService() {
 
                 val incomingSnapshot = lastIncomingText
                 val contactIdSnapshot = selectedContactId
+                if (lastSourceWasNotification) {
+                    prefs.clearPendingNotification()
+                    lastSourceWasNotification = false
+                }
+
                 if (incomingSnapshot.isNotBlank()) {
                     try {
                         db.addChatLog(contactIdSnapshot, incomingSnapshot, replyText)
@@ -183,23 +204,42 @@ class AiKeyboardService : InputMethodService() {
         }
     }
 
-    private fun readClipboardAndSuggest() {
+    private fun readMessageAndSuggest() {
         val apiKey = prefs.getApiKey()
         if (apiKey.isBlank()) {
             tvStatus?.text = "请先打开「AI 聊天嘴替」App 填写 API Key"
             return
         }
 
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        val clipData = clipboard?.primaryClip
-        val rawText = if (clipData != null && clipData.itemCount > 0) {
-            clipData.getItemAt(0).coerceToText(this)?.toString()?.trim().orEmpty()
+        // 1. 优先读取白名单通知捕获到的最新消息
+        val pending = prefs.getPendingNotification()
+        val rawText: String
+        val sourceLabel: String
+        if (pending != null && pending.text.isNotBlank()) {
+            rawText = pending.text.trim()
+            lastSourceWasNotification = true
+            sourceLabel = "通知「${pending.sender}」"
+            val matchIndex = contacts.indexOfFirst { it.id == pending.contactId }
+            if (matchIndex >= 0) {
+                selectedContactId = pending.contactId
+                prefs.setSelectedContactId(selectedContactId)
+                spinnerContacts?.setSelection(matchIndex, false)
+            }
         } else {
-            ""
+            // 2. 无新通知时自动回退读取剪贴板
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val clipData = clipboard?.primaryClip
+            rawText = if (clipData != null && clipData.itemCount > 0) {
+                clipData.getItemAt(0).coerceToText(this)?.toString()?.trim().orEmpty()
+            } else {
+                ""
+            }
+            lastSourceWasNotification = false
+            sourceLabel = "剪贴板"
         }
 
         if (rawText.isEmpty()) {
-            tvStatus?.text = "剪贴板为空，请先复制对方发来的消息"
+            tvStatus?.text = "暂无白名单新消息，剪贴板也为空"
             return
         }
 
@@ -209,8 +249,8 @@ class AiKeyboardService : InputMethodService() {
         val history = db.getRecentChatLogs(contact.id, limit = 10)
 
         lastIncomingText = rawText
-        val preview = if (rawText.length > 24) "${rawText.take(24)}..." else rawText
-        tvStatus?.text = "正在为「$preview」生成（$selectedIntent）..."
+        val preview = if (rawText.length > 20) "${rawText.take(20)}..." else rawText
+        tvStatus?.text = "[$sourceLabel] 正在生成（$selectedIntent）：$preview"
         setLoading(true)
 
         suggestJob?.cancel()
@@ -230,7 +270,7 @@ class AiKeyboardService : InputMethodService() {
                     intent = intent
                 )
                 renderSuggestions(listOf(response.r1, response.r2, response.r3))
-                tvStatus?.text = "点击任意卡片直接上屏"
+                tvStatus?.text = "点击任意卡片直接上屏（来源：$sourceLabel）"
             } catch (e: Exception) {
                 hasValidReplies = false
                 tvStatus?.text = "生成失败：${e.message ?: "请检查网络与 API 配置"}"
