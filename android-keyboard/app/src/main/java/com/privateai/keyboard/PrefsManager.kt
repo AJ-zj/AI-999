@@ -50,7 +50,7 @@ class PrefsManager(context: Context) {
     }
 
     fun isAutoOverlayEnabled(): Boolean {
-        return prefs.getBoolean(KEY_AUTO_OVERLAY_ENABLED, true)
+        return prefs.getBoolean(KEY_AUTO_OVERLAY_ENABLED, false)
     }
 
     fun setAutoOverlayEnabled(enabled: Boolean) {

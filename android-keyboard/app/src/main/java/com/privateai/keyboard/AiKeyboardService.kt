@@ -38,12 +38,14 @@ class AiKeyboardService : InputMethodService() {
     private var selectedIntent: String = "默认"
     private var lastIncomingText: String = ""
     private var lastSourceWasNotification: Boolean = false
+    private var isUnmatchedScreenChat: Boolean = false
     private var lastGeneratedHash: String = ""
     private var hasValidReplies: Boolean = false
     private var suggestJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         prefs = PrefsManager(this)
         db = LocalDbHelper(this)
         selectedContactId = prefs.getSelectedContactId()
@@ -101,6 +103,7 @@ class AiKeyboardService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        if (instance === this) { instance = null }
         serviceScope.cancel()
         db.close()
         super.onDestroy()
@@ -172,18 +175,15 @@ class AiKeyboardService : InputMethodService() {
         readContextAndSuggest(force = false)
     }
 
-    private fun autoSelectContactByTitle(title: String) {
-        if (title.isBlank() || contacts.isEmpty()) return
-        val matchIndex = contacts.indexOfFirst { contact ->
-            contact.matchKeywords().any { kw ->
-                title.equals(kw, ignoreCase = true) || title.contains(kw, ignoreCase = true)
-            }
-        }
+    private fun autoSelectContactByTitle(title: String): Contact? {
+        val matched = ChatAccessibilityService.findContactByTitle(title, contacts) ?: return null
+        val matchIndex = contacts.indexOfFirst { it.id == matched.id }
         if (matchIndex >= 0) {
-            selectedContactId = contacts[matchIndex].id
+            selectedContactId = matched.id
             prefs.setSelectedContactId(selectedContactId)
             spinnerContacts?.setSelection(matchIndex, false)
         }
+        return matched
     }
 
     private fun setupReplyCards() {
@@ -202,14 +202,18 @@ class AiKeyboardService : InputMethodService() {
                     lastSourceWasNotification = false
                 }
 
-                try {
-                    if (incomingSnapshot.isNotBlank()) {
-                        db.addChatLog(contactIdSnapshot, incomingSnapshot, replyText)
+                if (isUnmatchedScreenChat) {
+                    tvStatus?.text = "已填入输入框（群聊/未建档不写入记忆库）"
+                } else {
+                    try {
+                        if (incomingSnapshot.isNotBlank()) {
+                            db.addChatLog(contactIdSnapshot, incomingSnapshot, replyText)
+                        }
+                        db.addConversationMessage(contactIdSnapshot, "me", replyText, "ime")
+                        tvStatus?.text = "已填入输入框并记入本地记忆库"
+                    } catch (_: Exception) {
+                        tvStatus?.text = "已填入输入框"
                     }
-                    db.addConversationMessage(contactIdSnapshot, "me", replyText, "ime")
-                    tvStatus?.text = "已填入输入框并记入本地记忆库"
-                } catch (_: Exception) {
-                    tvStatus?.text = "已填入输入框"
                 }
             }
         }
@@ -247,19 +251,28 @@ class AiKeyboardService : InputMethodService() {
             val contextMessages: List<ConversationMessage>
             val latestIncoming: String
             val sourceLabel: String
+            var transientContact: Contact? = null
+            isUnmatchedScreenChat = false
 
             if (screenChat != null && screenChat.messages.isNotEmpty()) {
-                autoSelectContactByTitle(screenChat.chatTitle)
-                ChatAccessibilityService.persistScreenMessages(db, selectedContactId, screenChat.messages)
+                val matched = autoSelectContactByTitle(screenChat.chatTitle)
+                if (matched != null) {
+                    ChatAccessibilityService.persistScreenMessages(db, matched.id, screenChat.messages)
+                } else {
+                    // 群聊或未建档联系人：绝不写入其他联系人的记忆库，也不带入别人的人设记忆
+                    isUnmatchedScreenChat = true
+                    transientContact = Contact(
+                        id = -1,
+                        name = screenChat.chatTitle.ifBlank { "临时对话" },
+                        relationship = if (ChatAccessibilityService.isGroupOrNonChatTitle(screenChat.chatTitle)) "群聊" else "普通联系人"
+                    )
+                }
                 contextMessages = screenChat.messages
                 latestIncoming = screenChat.messages.lastOrNull { it.role == "them" }?.content
                     ?: screenChat.messages.last().content
                 lastSourceWasNotification = false
-                sourceLabel = if (screenChat.fromOcr) {
-                    "OCR 屏幕 ${contextMessages.size} 条"
-                } else {
-                    "屏幕 ${contextMessages.size} 条"
-                }
+                val baseTag = if (screenChat.fromOcr) "OCR 屏幕 ${contextMessages.size} 条" else "屏幕 ${contextMessages.size} 条"
+                sourceLabel = if (matched != null) "$baseTag·${matched.name}" else "$baseTag·未入库"
             } else {
                 // 优先级 2：白名单通知队列（本地 SQLite 最近 30 条连续消息）
                 val pending = prefs.getPendingNotification()
@@ -356,17 +369,19 @@ class AiKeyboardService : InputMethodService() {
             }
 
             val lastCtxMsg = contextMessages.lastOrNull()
-            val currentHash = "${selectedContactId}|${selectedIntent}|${latestIncoming}|${contextMessages.size}|${lastCtxMsg?.role}:${lastCtxMsg?.content}".hashCode().toString()
+            val activeContactKey = transientContact?.name ?: selectedContactId.toString()
+            val currentHash = "${activeContactKey}|${selectedIntent}|${latestIncoming}|${contextMessages.size}|${lastCtxMsg?.role}:${lastCtxMsg?.content}".hashCode().toString()
             if (!force && currentHash == lastGeneratedHash && hasValidReplies) {
                 setLoading(false)
                 return@launch
             }
             lastGeneratedHash = currentHash
 
-            val contact = db.getContact(selectedContactId)
+            val contact = transientContact
+                ?: db.getContact(selectedContactId)
                 ?: contacts.firstOrNull()
                 ?: Contact(id = 1, name = "默认通用", relationship = "普通联系人")
-            val styleSamples = db.getRecentChatLogs(contact.id, limit = 10)
+            val styleSamples = if (contact.id > 0) db.getRecentChatLogs(contact.id, limit = 10) else emptyList()
 
             lastIncomingText = latestIncoming
             val preview = if (latestIncoming.length > 18) "${latestIncoming.take(18)}..." else latestIncoming
@@ -413,5 +428,17 @@ class AiKeyboardService : InputMethodService() {
     private fun setLoading(loading: Boolean) {
         progressLoading?.visibility = if (loading) View.VISIBLE else View.GONE
         layoutResults?.visibility = if (loading) View.INVISIBLE else View.VISIBLE
+    }
+
+    companion object {
+        @Volatile
+        var instance: AiKeyboardService? = null
+            private set
+
+        fun insertTextFromOverlay(text: String): Boolean {
+            val svc = instance ?: return false
+            val ic = svc.currentInputConnection ?: return false
+            return ic.commitText(text, 1)
+        }
     }
 }

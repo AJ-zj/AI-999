@@ -138,14 +138,16 @@ class ChatAccessibilityService : AccessibilityService() {
             lastAutoChatHash = currentHash
 
             val db = LocalDbHelper(this@ChatAccessibilityService)
-            val matchedContact: Contact
+            val matchedContact: Contact?
             val styleSamples: List<ChatLog>
             try {
                 val allContacts = db.listContacts()
                 matchedContact = findContactByTitle(screenChat.chatTitle, allContacts)
-                    ?: allContacts.firstOrNull { it.id == prefs.getSelectedContactId() }
-                    ?: allContacts.firstOrNull()
-                    ?: Contact(id = 1, name = screenChat.chatTitle.ifBlank { "默认通用" })
+                if (matchedContact == null) {
+                    // 群聊、首页或未建档联系人：绝不回落写入其他人的记忆库，也不自动弹浮窗扣费
+                    removeOverlay()
+                    return@launch
+                }
                 persistScreenMessages(db, matchedContact.id, screenChat.messages)
                 styleSamples = db.getRecentChatLogs(matchedContact.id, limit = 10)
             } finally {
@@ -321,25 +323,27 @@ class ChatAccessibilityService : AccessibilityService() {
     }
 
     private fun handleOverlayReplyChosen(replyText: String) {
-        val filled = fillChatInputBox(replyText)
+        val filled = AiKeyboardService.insertTextFromOverlay(replyText) || fillChatInputBox(replyText)
         if (!filled) {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             clipboard?.setPrimaryClip(ClipData.newPlainText("ai_reply", replyText))
-            Toast.makeText(this, "未找到输入框，已复制到剪贴板", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "已复制到剪贴板，点输入框粘贴即可", Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(this, "已填入输入框", Toast.LENGTH_SHORT).show()
         }
 
-        val contactId = lastOverlayContact?.id ?: 1
+        val contactId = lastOverlayContact?.id
         val incoming = lastOverlayIncoming
-        val db = LocalDbHelper(this)
-        try {
-            if (incoming.isNotBlank()) {
-                db.addChatLog(contactId, incoming, replyText)
+        if (contactId != null && contactId > 0) {
+            val db = LocalDbHelper(this)
+            try {
+                if (incoming.isNotBlank()) {
+                    db.addChatLog(contactId, incoming, replyText)
+                }
+                db.addConversationMessage(contactId, "me", replyText, "overlay")
+            } finally {
+                db.close()
             }
-            db.addConversationMessage(contactId, "me", replyText, "overlay")
-        } finally {
-            db.close()
         }
 
         removeOverlay()
@@ -662,14 +666,7 @@ class ChatAccessibilityService : AccessibilityService() {
         )
     }
 
-    private fun findContactByTitle(title: String, contacts: List<Contact>): Contact? {
-        if (title.isBlank()) return null
-        return contacts.firstOrNull { contact ->
-            contact.matchKeywords().any { kw ->
-                title.equals(kw, ignoreCase = true) || title.contains(kw, ignoreCase = true)
-            }
-        }
-    }
+
 
     private fun collectTextNodes(
         node: AccessibilityNodeInfo?,
@@ -739,6 +736,34 @@ class ChatAccessibilityService : AccessibilityService() {
             private set
 
         private const val AUTO_CAPTURE_DEBOUNCE_MS = 1200L
+
+        private val GROUP_TITLE_REGEX = Regex(".*[（(]\\s*\\d+\\s*[）)]$")
+        private val NON_CHAT_TITLES = setOf(
+            "微信", "通讯录", "发现", "我", "消息", "联系人", "动态", "朋友圈",
+            "搜索", "视频号", "公众号", "服务", "收藏", "设置", "群聊"
+        )
+
+        fun isGroupOrNonChatTitle(title: String): Boolean {
+            val t = title.trim()
+            if (t.isEmpty()) return true
+            if (t in NON_CHAT_TITLES) return true
+            if (GROUP_TITLE_REGEX.matches(t)) return true
+            if (t.startsWith("微信(") || t.startsWith("微信（")) return true
+            return false
+        }
+
+        fun findContactByTitle(title: String, contacts: List<Contact>): Contact? {
+            val cleaned = title.trim()
+            if (isGroupOrNonChatTitle(cleaned) || contacts.isEmpty()) return null
+            // 1. 优先精确匹配备注/别名
+            contacts.firstOrNull { contact ->
+                contact.matchKeywords().any { kw -> cleaned.equals(kw, ignoreCase = true) }
+            }?.let { return it }
+            // 2. 其次允许 >= 2 字的关键词包含匹配（已排除群聊与非聊天页）
+            return contacts.firstOrNull { contact ->
+                contact.matchKeywords().any { kw -> kw.length >= 2 && cleaned.contains(kw, ignoreCase = true) }
+            }
+        }
 
         fun persistScreenMessages(
             db: LocalDbHelper,
