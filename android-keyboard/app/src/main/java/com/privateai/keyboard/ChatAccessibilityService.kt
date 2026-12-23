@@ -761,9 +761,24 @@ class ChatAccessibilityService : AccessibilityService() {
                 contact.matchKeywords().any { kw -> cleaned.equals(kw, ignoreCase = true) }
             }?.let { return it }
             // 2. 其次允许 >= 2 字的关键词包含匹配（已排除群聊与非聊天页）
-            return contacts.firstOrNull { contact ->
+            contacts.firstOrNull { contact ->
                 contact.matchKeywords().any { kw -> kw.length >= 2 && cleaned.contains(kw, ignoreCase = true) }
+            }?.let { return it }
+            // 3. 单聊 OCR 1 字容错（仅针对 >= 3 字且等长的已建档关键词，如“张兰鑫”被误认 1 字）
+            return contacts.firstOrNull { contact ->
+                contact.matchKeywords().any { kw ->
+                    kw.length >= 3 && cleaned.length == kw.length && hammingDistance(cleaned, kw) == 1
+                }
             }
+        }
+
+        private fun hammingDistance(a: String, b: String): Int {
+            if (a.length != b.length) return Int.MAX_VALUE
+            var diff = 0
+            for (i in a.indices) {
+                if (!a[i].equals(b[i], ignoreCase = true)) diff++
+            }
+            return diff
         }
 
         fun persistScreenMessages(

@@ -87,8 +87,8 @@ object ScreenOcrParser {
         visionText: com.google.mlkit.vision.text.Text,
         maxMessages: Int
     ): OcrParseResult {
-        val statusBarBottom = (fullScreenHeight * 0.042f).toInt()
-        val titleBarBottom = (fullScreenHeight * 0.112f).toInt()
+        val statusBarBottom = (fullScreenHeight * 0.036f).toInt()
+        val titleBarBottom = (fullScreenHeight * 0.125f).toInt()
 
         var chatTitle = ""
         val rawBubbles = mutableListOf<BubbleItem>()
@@ -110,8 +110,9 @@ object ScreenOcrParser {
                 .trim()
             if (text.isEmpty() || text.length > 500) continue
 
-            // 顶部导航栏居中标题 -> 联系人名称
-            if (box.top >= statusBarBottom && box.bottom <= titleBarBottom) {
+            // 顶部导航栏居中标题 -> 联系人名称（按中心点判断，避免 tall bounding box 略微越界漏抓）
+            val centerY = box.centerY()
+            if (centerY in statusBarBottom..titleBarBottom) {
                 val centerX = box.centerX().toFloat()
                 if (chatTitle.isEmpty() &&
                     centerX in (screenWidth * 0.20f)..(screenWidth * 0.80f) &&

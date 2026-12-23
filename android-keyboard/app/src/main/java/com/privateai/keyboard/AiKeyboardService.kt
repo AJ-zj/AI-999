@@ -272,7 +272,8 @@ class AiKeyboardService : InputMethodService() {
                     ?: screenChat.messages.last().content
                 lastSourceWasNotification = false
                 val baseTag = if (screenChat.fromOcr) "OCR 屏幕 ${contextMessages.size} 条" else "屏幕 ${contextMessages.size} 条"
-                sourceLabel = if (matched != null) "$baseTag·${matched.name}" else "$baseTag·未入库"
+                val titleHint = screenChat.chatTitle.ifBlank { "空" }.take(10)
+                sourceLabel = if (matched != null) "$baseTag·${matched.name}" else "$baseTag·未入库($titleHint)"
             } else {
                 // 优先级 2：白名单通知队列（本地 SQLite 最近 30 条连续消息）
                 val pending = prefs.getPendingNotification()
